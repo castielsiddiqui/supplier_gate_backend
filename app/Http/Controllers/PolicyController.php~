@@ -1,0 +1,499 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Company;
+use App\Department;
+use App\Exceptions\LineManagersException;
+use App\Exceptions\PolicyException;
+use App\Leave;
+use App\Religion;
+use Illuminate\Http\Request;
+use App\Http\Requests;
+use App\Http\Controllers\Controller;
+use App\Policy;
+use App\Util;
+use App\PolicySpecifics;
+
+/**
+ * Class PolicyController
+ * @package App\Http\Controllers
+ */
+class PolicyController extends Controller
+{
+
+    public function get($type)
+    {
+        $policies = [];
+        if (in_array($type, ['hr', 'leave'])) {
+            switch ($type) {
+                case 'hr':
+                    $policies = Company::getHRPolicies(\Auth::user()->company_id);
+                    break;
+
+                case 'leave':
+                    $policies = Company::getLeavePolicies(\Auth::user()->company_id);
+                    break;
+            }
+            return view('admin.policy.list')->with('type', $type)
+                ->with('policies', $policies)
+                ->with('crumbs', Util::makeCrumbs('dashboard', $type . '-policies'));
+        } else
+            return redirect()->back()->withErrors(['Invalid Operation']);
+    }
+
+    /**
+     * Show the form for creating a new resource.
+     *
+     * @return \Illuminate\Http\Response
+     */
+    public function getCreate($type)
+    {
+        $page = new \stdClass();
+        $page->type = $type;
+        $page->groups = Company::getGroups(\Auth::user()->company_id);
+        $page->departments = Company::getDepartments(\Auth::user()->company_id);
+        $page->religions = Religion::whereCompanyId(\Auth::user()->company_id)->get(['id', 'name']);
+        return view('admin.policy.create')->withPage($page)->withCrumbs(Util::makeCrumbs('dashboard', $type . '-policies', 'add-' . $type . '-policy'));
+    }
+
+
+    /**
+     * @param Request $request
+     * @return \Illuminate\Http\RedirectResponse
+     * @throws \Exception
+     */
+    public function postCreate(Request $request)
+    {
+        try {
+            \DB::beginTransaction();
+
+            $rules = [
+                'name' => 'required',
+                'request_type' => 'required|in:hr,leave',
+                'applicants' => 'required|in:male,female,all',
+                'departments' => 'required',
+                'religion' => 'required',
+                'information' => 'required',
+                'policy_information' => 'required',
+                'line_managers' => 'required|array'
+            ];
+            if ($request->request_type == 'hr') {
+                $rules = array_merge($rules, [
+                    'sla_agreement' => 'required|numeric'
+                ]);
+            } elseif ($request->request_type == 'leave') {
+
+                $rules = array_merge($rules, [
+                    'allowed_days' => 'required_if:deductible,no|numeric|min:1',
+                    'days_type' => 'required|in:calender,working',
+                    'deductible' => 'required|in:yes,no'
+                ]);
+            }
+            $this->validate($request, $rules);
+            // Creating the policy
+            $r = new Policy();
+            $r->name = $request->name;
+            $r->information = $request->information;
+            $r->type = $request->request_type;
+            $r->company_id = \Auth::user()->company_id;
+            $r->policy_information = $request->policy_information;
+            if ($request->requires_attachments == 'yes')
+                $r->requires_attachment = true;
+
+            //Save the Policy
+            $r->save();
+
+            //Creating the specifics
+            $specifics = new PolicySpecifics();
+            $specifics->company_id = \Auth::user()->company_id;
+            $specifics->applicants_type = $request->applicants;
+            $specifics->line_managers = implode(',', $request->line_managers);
+            // Request Type Specific
+            if ($request->request_type == 'hr') {
+                $specifics->sla = $request->sla_agreement;
+                if ($request->has('available_after'))
+                    $specifics->available_after = $request->available_after;
+            } else {
+                $specifics->days_type = $request->days_type;
+                $specifics->days = $request->allowed_days;
+                $specifics->deductible = false;
+                if ($request->deductible == 'yes')
+                    $specifics->deductible = true;
+
+                $specifics->available_after = intval($request->available_after);
+
+                if (!$specifics->deductible) {
+                    $rs_leave = new Leave();
+                    $rs_leave->days = $specifics->days;
+                    $rs_leave->type = $specifics->days_type;
+                    $rs_leave->global = true;
+                    $rs_leave->company_id = \Auth::user()->company_id;
+                    $rs_leave->save();
+                    $specifics->leave_id = $rs_leave->id;
+                    //Assign all users to the new leave balance
+                    \DB::table('user_leaves_balance')
+                        ->insert(array_map(function ($user) use ($rs_leave) {
+                            return ['user_id' => $user, 'leave_id' => $rs_leave->id, 'amount' => 0];
+                        }, Company::getUsersIds(\Auth::user()->company_id)));
+                }
+            }
+            $specifics->target_type = 'policy';
+            $specifics->policy_id = $r->id;
+            $specifics->save();
+
+            //Prepare related specifics
+            $specificsCollection = [];
+            $policyGroups = [];
+            if ($request->groups == 'all') {
+                $policyGroups = Company::getGroups(\Auth::user()->company_id);
+            } elseif (count($request->groups) > 0 && $request->groups != 'custom') {
+                $policyGroups = $request->groups;
+            }
+            foreach ($policyGroups as $group) {
+                $specificsCollection[] = [
+                    'company_id' => $specifics->company_id,
+                    'available_after' => $specifics->available_after,
+                    'applicants_type' => $specifics->applicants_type,
+                    'days' => $specifics->days,
+                    'days_type' => $specifics->days_type,
+                    'deductible' => $specifics->deductible,
+                    'leave_id' => $specifics->leave_id,
+                    'line_managers' => $specifics->line_managers,
+                    'target_type' => 'group',
+                    'target_id' => $group->id,
+                    'policy_id' => $r->id
+                ];
+            }
+
+            $policyDepartments = [];
+            if ($request->groups == 'all') {
+                $policyDepartments = Company::getDepartments(\Auth::user()->company_id);
+            } elseif (count($request->departments) > 0 && $request->departments != 'custom') {
+                $policyDepartments = $request->departments;
+            }
+            foreach ($policyDepartments as $department) {
+                $specificsCollection[] = [
+                    'company_id' => $specifics->company_id,
+                    'available_after' => $specifics->available_after,
+                    'applicants_type' => $specifics->applicants_type,
+                    'days' => $specifics->days,
+                    'days_type' => $specifics->days_type,
+                    'deductible' => $specifics->deductible,
+                    'leave_id' => $specifics->leave_id,
+                    'line_managers' => $specifics->line_managers,
+                    'target_type' => 'department',
+                    'target_id' => $department->id,
+                    'policy_id' => $r->id
+                ];
+            }
+
+            //Prepare Religions
+            $religionCollection = [];
+            if ($request->religion == 'all') {
+                foreach (Company::getReligions(\Auth::user()->company_id) as $rel) {
+                    $religionCollection[] = [
+                        'policy_id' => $r->id,
+                        'religion_id' => $rel->id
+                    ];
+                }
+            } else {
+                if (count($request->religion) > 0 && $request->religion != 'custom') {
+                    $id_array = [];
+                    foreach (Company::getReligions(\Auth::user()->company_id) as $rel) {
+                        $id_array[] = $rel->id;
+                    }
+                    if (count(array_diff($request->religion, $id_array)) > 0) {
+                        throw new \Exception("Invalid Operation");
+                    }
+                    foreach ($request->religion as $rel)
+                        if ($rel)
+                            $religionCollection[] = [
+                                'policy_id' => $r->id,
+                                'religion_id' => $rel
+                            ];
+                }
+            }
+
+
+            //Insert the groups and departments relations
+            \DB::table('policy_specifics')->insert($specificsCollection);
+
+            //Insert the religions relations
+            \DB::table('policies_religions')
+                ->insert($religionCollection);
+
+        } catch
+        (\Exception $ex) {
+            \DB::rollBack();
+            throw $ex;
+        }
+        \DB::commit();
+        return redirect()->action('PolicyController@get', ['type' => $request->request_type]);
+    }
+
+
+    /**
+     * @param Request $request
+     * @return mixed
+     */
+    public function postPolicySpecificsJson(Request $request)
+    {
+        /** @var array $specifics */
+        $specifics = Policy::getPolicySpecificsFor('policy', $request->id);
+        $specifics->policy_id = $request->id;
+        return json_encode($specifics);
+    }
+
+    /**
+     * @param $id
+     * @param $type
+     * @return mixed
+     */
+    public function getUpdatePolicy($id, $type)
+    {
+        $policy = Policy::getPolicyForEditing($id, \Auth::user()->company_id);
+        if (!$policy)
+            return redirect()->action('PolicyController@get', ['type' => $type]);
+        $page = new \stdClass();
+        $page->type = $type;
+        $page->religions = Company::getReligions(\Auth::user()->company_id);
+        $page->departments = Company::getDepartmentsIdsNames(\Auth::user()->company_id);
+        $page->groups = Company::getGroupsIdsNames(\Auth::user()->company_id);
+        $policy->departments = Policy::getPolicyDepartmentsIds($policy->id);
+        $policy->groups = Policy::getPolicyGroupsIds($policy->id);
+        $policy->religions = Policy::getPolicyReligionsIds($policy->id);
+        return view('admin.policy.edit', ['policy' => $policy, 'page' => $page]);
+    }
+
+
+    public function postUpdatePolicy(Request $request)
+    {
+        try {
+            \DB::beginTransaction();
+
+            $rules = [
+                'policy_id' => 'required',
+                'name' => 'required',
+                'request_type' => 'required',
+                'applicants' => 'required',
+                'departments' => 'required',
+                'religion' => 'required',
+                'information' => 'required',
+                'policy_information' => 'required',
+                'line_managers' => 'required|array'
+            ];
+            if ($request->request_type == 'hr') {
+                $rules = array_merge($rules, [
+                    'sla' => 'required'
+                ]);
+            } elseif ($request->request_type == 'leave') {
+
+                $rules = array_merge($rules, [
+                    'allowed_days' => 'required',
+                    'days_type' => 'required',
+                    'deductible' => 'required|in:yes,no',
+                ]);
+            }
+            $this->validate($request, $rules);
+            /** @var Policy $r */
+            $r = Policy::find($request->policy_id);
+            if (!$r)
+                return redirect()->back()->withErrors(['Invalid Operation']);
+
+            $r->name = $request->name;
+            $r->information = $request->information;
+            $r->type = $request->request_type;
+            $r->company_id = \Auth::user()->company_id;
+            $r->policy_information = $request->policy_information;
+            if ($request->requires_attachments == 'yes')
+                $r->requires_attachment = true;
+
+            //Save the Policy
+            $r->save();
+
+            $specifics = PolicySpecifics::whereTargetType('policy')->wherePolicyId($request->policy_id)->first();
+            $specifics->applicants_type = $request->applicants;
+
+            $specifics->line_managers = implode(',', $request->line_managers);
+
+            // Request Type Specific
+            if ($request->request_type == 'hr') {
+                $specifics->sla = $request->sla_agreement;
+                if ($request->has('available_after'))
+                    $specifics->available_after = $request->available_after;
+
+            } else {
+                $specifics->days_type = $request->days_type;
+                $specifics->days = $request->allowed_days;
+                $specifics->deductible = true;
+                if ($request->deductible == 'no')
+                    $specifics->deductible = false;
+                $specifics->available_after = intval($request->available_after);
+                //Get the specifics leave ID or null
+                $rs_leave = Leave::whereId($specifics->leave_id)->first();
+                //Specifics isn't deductible from annual leave
+                if (!$specifics->deductible) {
+                    $newLeave = false;
+                    if (!$rs_leave) {
+                        $newLeave = true;
+                        $rs_leave = new Leave();
+                    }
+                    $rs_leave->days = $specifics->days;
+                    $rs_leave->type = $specifics->days_type;
+                    $rs_leave->global = true;
+                    $rs_leave->company_id = \Auth::user()->company_id;
+                    $rs_leave->save();
+                    $specifics->leave_id = $rs_leave->id;
+                    //Assign all users to the new leave balance
+                    if ($newLeave)
+                        \DB::table('user_leaves_balance')
+                            ->insert(array_map(function ($user) use ($rs_leave) {
+                                return ['user_id' => $user, 'leave_id' => $rs_leave->id, 'amount' => 0];
+                            }, Company::getUsersIds(\Auth::user()->company_id)));
+                } else {
+                    if ($specifics->leave_id != null)
+                        //Clear old records
+                        \DB::statement("DELETE FROM user_leaves_balance WHERE leave_id=?", [$specifics->leave_id]);
+                    $specifics->leave_id = null;
+                }
+
+            }
+            $specifics->target_type = 'policy';
+            $specifics->policy_id = $r->id;
+            $specifics->save();
+
+            //Prepare related specifics
+            $specificsCollection = [];
+            if ($request->groups == 'all')
+                foreach (Company::getGroups(\Auth::user()->company_id) as $group) {
+                    $specificsCollection[] = [
+                        'company_id' => $specifics->company_id,
+                        'available_after' => $specifics->available_after,
+                        'applicants_type' => $specifics->applicants_type,
+                        'days' => $specifics->days,
+                        'days_type' => $specifics->days_type,
+                        'deductible' => $specifics->deductible,
+                        'leave_id' => $specifics->leave_id,
+                        'line_managers' => $specifics->line_managers,
+                        'target_type' => 'group',
+                        'target_id' => $group->id,
+                        'policy_id' => $r->id
+                    ];
+                }
+            elseif (count($request->groups) > 0 && $request->groups != 'custom')
+                foreach ($request->groups as $group) {
+                    $specificsCollection[] = [
+                        'company_id' => $specifics->company_id,
+                        'available_after' => $specifics->available_after,
+                        'applicants_type' => $specifics->applicants_type,
+                        'days' => $specifics->days,
+                        'days_type' => $specifics->days_type,
+                        'deductible' => $specifics->deductible,
+                        'leave_id' => $specifics->leave_id,
+                        'line_managers' => $specifics->line_managers,
+                        'target_type' => 'group',
+                        'target_id' => $group,
+                        'policy_id' => $r->id
+                    ];
+                }
+
+            if ($request->departments == 'all')
+                foreach (Company::getDepartments(\Auth::user()->company_id) as $department) {
+                    $specificsCollection[] = [
+                        'company_id' => $specifics->company_id,
+                        'available_after' => $specifics->available_after,
+                        'applicants_type' => $specifics->applicants_type,
+                        'days' => $specifics->days,
+                        'days_type' => $specifics->days_type,
+                        'deductible' => $specifics->deductible,
+                        'leave_id' => $specifics->leave_id,
+                        'line_managers' => $specifics->line_managers,
+                        'target_type' => 'department',
+                        'target_id' => $department->id,
+                        'policy_id' => $r->id
+                    ];
+                }
+            elseif (count($request->departments) > 0 && $request->departments != 'custom') {
+                foreach ($request->departments as $department) {
+                    $specificsCollection[] = [
+                        'company_id' => $specifics->company_id,
+                        'available_after' => $specifics->available_after,
+                        'applicants_type' => $specifics->applicants_type,
+                        'days' => $specifics->days,
+                        'days_type' => $specifics->days_type,
+                        'deductible' => $specifics->deductible,
+                        'leave_id' => $specifics->leave_id,
+                        'line_managers' => $specifics->line_managers,
+                        'target_type' => 'department',
+                        'target_id' => $department,
+                        'policy_id' => $r->id
+                    ];
+                }
+            }
+            //Prepare Religions
+            $religionCollection = [];
+            if ($request->religion == 'all') {
+                foreach (Company::getReligions(\Auth::user()->company_id) as $rel) {
+                    $religionCollection[] = [
+                        'policy_id' => $r->id,
+                        'religion_id' => $rel->id
+                    ];
+                }
+            } else {
+                if (count($request->religion) > 0 && $request->religion != 'custom') {
+                    $id_array = [];
+                    foreach (Company::getReligions(\Auth::user()->company_id) as $rel) {
+                        $id_array[] = $rel->id;
+                    }
+                    if (count(array_diff($request->religion, $id_array)) > 0) {
+                        throw new \Exception("Invalid Operation");
+                    }
+                    foreach ($request->religion as $rel)
+                        if ($rel)
+                            $religionCollection[] = [
+                                'policy_id' => $r->id,
+                                'religion_id' => $rel
+                            ];
+                }
+            }
+
+            //Delete the groups and departments old relations
+            \DB::statement("DELETE FROM policy_specifics WHERE target_type=? AND policy_id=?", ["group", $r->id]);
+            \DB::statement("DELETE FROM policy_specifics WHERE target_type=? AND policy_id=?", ["department", $r->id]);
+
+            //Insert the groups and departments relations
+            \DB::table('policy_specifics')->insert($specificsCollection);
+            //Delete the religions old relations
+            \DB::statement("DELETE FROM policies_religions WHERE policy_id=?", [$r->id]);
+            //Insert the religions relations
+            \DB::table('policies_religions')
+                ->insert($religionCollection);
+
+        } catch (\Exception $ex) {
+            \DB::rollBack();
+            throw $ex;
+            return redirect()->back()->withErrors([$ex->getMessage()])->withInput($request->input());
+        }
+        \DB::commit();
+        return redirect()->action('PolicyController@get', ['type' => $request->request_type]);
+    }
+
+    public function postActivatePolicy(Request $request)
+    {
+        $this->validate($request, ['policy_id' => 'required', 'type' => 'required', 'request_type' => 'required']);
+
+        if (!in_array($request->type, ['activate', 'deactivate']))
+            return back()->withErrors("Unrecognized action");
+
+        switch ($request->type) {
+            case "activate":
+                Policy::Activate($request->policy_id, \Auth::user()->company_id);
+                break;
+            default:
+                Policy::Deactivate($request->policy_id, \Auth::user()->company_id);
+                break;
+        }
+        return redirect()->action('PolicyController@get', ['type' => $request->request_type]);
+    }
+}

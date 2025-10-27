@@ -1,0 +1,209 @@
+<?php
+
+namespace App;
+
+use Doctrine\DBAL\Exception\ForeignKeyConstraintViolationException;
+use Illuminate\Database\Eloquent\Model;
+use \Carbon\Carbon;
+
+
+/**
+ * App\Request
+ *
+ * @property integer $id
+ * @property integer $user_id
+ * @property integer $policy_id
+ * @property string $status
+ * @property string $description
+ * @property string $file_attachments
+ * @property \Carbon\Carbon $created_at
+ * @property \Carbon\Carbon $updated_at
+ * @property-read \App\User $user
+ * @property-read \App\Policy $policy
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereUserId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request wherePolicyId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereStatus($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereDescription($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereFileAttachments($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereCreatedAt($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereUpdatedAt($value)
+ * @property \Carbon\Carbon $from_date
+ * @property \Carbon\Carbon $to_date
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereFromDate($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereToDate($value)
+ * @property integer $company_id
+ * @method static \Illuminate\Database\Query\Builder|\App\Request whereCompanyId($value)
+ */
+class Request extends Model
+{
+    //
+    protected $table = 'requests';
+    protected $dates = ['from_date', 'to_date'];
+
+    /**
+     * @param $userId
+     * @return array|static[]
+     */
+    public static function getUserRequests($userId)
+    {
+        $requests = \DB::table('requests as r')
+            ->select(['r.id', 'p.name as request', 'u.name as sender', 'r.created_at as request_date', 'r.description', 'r.from_date', 'r.to_date', 'p.type', 'r.status',
+                \DB::raw("(case when r.file_attachments is NULL then null else concat('" . \URL::asset(env('UPLOAD_PATH')) . "',r.file_attachments)  end)as attachment")
+            ])
+            ->orderBy('r.created_at', 'DESC')
+            ->join('users as u', 'u.id', '=', 'r.user_id')
+            ->join('policies as p', 'p.id', '=', 'r.policy_id')
+            ->where('r.user_id', '=', $userId)
+            ->get();
+        return $requests;
+    }
+
+    public static function getRequestDetails($requestId)
+    {
+        $request = \DB::table('requests as r')
+            ->select(['r.id', 'p.name as request', 'r.created_at as request_date', 'r.description', 'r.from_date', 'r.to_date', 'p.type', 'r.user_id', 'u.name', 'r.status',
+                'r.file_attachments as attachment'])
+            ->join('policies as p', 'p.id', '=', 'r.policy_id')
+            ->join('users as u', 'u.id', '=', 'r.user_id')
+            ->where('r.id', '=', $requestId)
+            ->first();
+        if ($request != null)
+            if ($request->attachment != null && !\File::exists(\URL::asset(env('UPLOAD_PATH')) . $request->attachment))
+                $request->attachment = null;
+        return $request;
+    }
+
+    /**
+     * @param $requestId
+     * @param $userId
+     * @param null $comment
+     * @return bool|int
+     */
+    public static function cancelRequest($requestId, $userId, $comment = null, $companyId)
+    {
+        $result = \DB::table('requests as r')
+            ->where('r.id', '=', $requestId)
+            ->where('r.user_id', '=', $userId)
+            ->where('r.status', '=', 'pending')
+            ->where('r.company_id', '=', $companyId)
+            ->update(['r.status' => 'cancelled', 'updated_at' => Carbon::now()->toDateTimeString()]);
+        if (!$result) {
+            return false;
+        }
+        //insert action at approval cycle for more request details
+        \DB::table('requests_approval_cycle')
+            ->insert(['request_id' => $requestId, 'current_user_id' => $userId, 'approval_type' => 'cancel', 'status' => 'cancelled', 'comment' => $comment]);
+        return $result;
+    }
+
+    /**
+     * @param $requestId
+     * @param $action
+     */
+    public static function updateRequestStatus($requestId, $action)
+    {
+        \DB::table('requests as r')
+            ->where('r.id', '=', $requestId)
+            ->update(['r.status' => $action, 'updated_at' => Carbon::now()->toDateTimeString()]);
+    }
+
+    /**
+     * @param $policyId
+     * @param $userId
+     * @param $description
+     * @param $attachment
+     * @return string
+     */
+    public static function sendHrRequest($policyId, $userId, $description, $attachment)
+    {
+        return Request::sendRequest($policyId, $userId, $description, $attachment, null, null);
+    }
+
+    /**
+     * @param $policyId
+     * @param $userId
+     * @param $description
+     * @param $attachment
+     * @param $fromDate
+     * @param $toDate
+     * @return string
+     */
+    public static function sendRequest($policyId, $userId, $description, $attachment, $fromDate, $toDate)
+    {
+        $companyId = \DB::table('users')
+            ->where('id', '=', $userId)
+            ->first(['company_id'])->company_id;
+        $requestData = User::validateUserPolicy($policyId, $userId, $companyId);
+        if (!$requestData) {
+            return "INVALIDPARAMETER";
+        }
+        $newRequest = new Request();
+        $newRequest->user_id = $userId;
+        $newRequest->policy_id = $policyId;
+        $newRequest->description = $description;
+        $newRequest->file_attachments = $attachment;
+        $newRequest->from_date = $fromDate;
+        $newRequest->to_date = $toDate;
+        $newRequest->company_id = $companyId;
+        $newRequest->save();
+        $requestDetails = new IncomingRequest();
+        $requestDetails->request_id = $newRequest->id;
+        $requestDetails->current_user_id = $requestData->lineManagerId;
+        $requestDetails->approval_type = $requestData->allowedPolicy;
+        $requestDetails->save();
+        Announcement::insertUserNotification($fromDate?'leave':'hr',"You have a new incoming request",$userId,'"'.$requestDetails->current_user_id.'"',$companyId);
+        PushNotifications::sendWithCountByUserId($requestDetails->current_user_id, $companyId, 'new');
+        return "SUCCESS";
+    }
+
+    /**
+     * @param $policyId
+     * @param $userId
+     * @param $description
+     * @param $attachment
+     * @param $fromDate
+     * @param $toDate
+     * @return string
+     */
+    public static function sendLeaveRequest($policyId, $userId, $description, $attachment, $fromDate, $toDate)
+    {
+        if (!User::hasPolicy($userId, $policyId))
+            return "INVALIDPARAMETER";
+        if (!Request::ValidateDate($fromDate, 'Y-m-d') || !Request::ValidateDate($toDate, 'Y-m-d')) {
+            return "INVALIDPARAMETER";
+        }
+        if (!User::checkHaveEnoughBalance($userId, \Carbon\Carbon::parse($fromDate), \Carbon\Carbon::parse($toDate), $policyId)) {
+            return "INSUFFICIENTBALANCE";
+        }
+        return Request::sendRequest($policyId, $userId, $description, $attachment, \Carbon\Carbon::parse($fromDate), \Carbon\Carbon::parse($toDate));
+    }
+
+    public static function ValidateDate($date, $format = 'Y-m-d H:i:s')
+    {
+        $version = explode('.', phpversion());
+        if (((int)$version[0] >= 5 && (int)$version[1] >= 2 && (int)$version[2] > 17)) {
+            $d = \DateTime::createFromFormat($format, $date);
+        } else {
+            $d = new \DateTime(date($format, strtotime($date)));
+        }
+        return $d && $d->format($format) == $date;
+    }
+
+    public function user()
+    {
+        return $this->belongsTo('App\User', 'user_id');
+    }
+
+    public function policy()
+    {
+        return $this->belongsTo('App\Policy', 'policy_id');
+    }
+
+    public function currentCycle()
+    {
+        return IncomingRequest::whereRequestId($this->id)->orderBy('id', 'DESC')->with('user')->first();
+    }
+}
+
+

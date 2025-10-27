@@ -1,0 +1,318 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Company;
+use App\HandlingRoutine;
+use App\IncomingRequest;
+use App\Service;
+use App\SystemMessage;
+use App\User as User;
+use App\Util;
+use Illuminate\Http\Request;
+use App\Http\Requests;
+use App\Http\Controllers\Controller;
+use Illuminate\Support\Str;
+use App\Announcement;
+
+class RemoteController extends Controller
+{
+    private $ignoreVerifyAccess = array('passwordResetRequest', 'login');
+    private $requestVerifyAccess = array('uploadAttachment', 'getNotifications', 'changePassword', 'sendLeaveRequest', 'sendHrRequest', 'getIncomingRequests', 'getUserDetails', 'getAvailablePolicies', 'getMyRequests', 'getRequestDetails', 'respondToRequest', 'cancelMyRequest', 'readNotifications');
+    /**
+     * @var User
+     */
+    private $userData;
+
+    public function Mob(Request $request, $requestedAPI = null)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['requestedAPI' => 'required']);
+        try {
+            \DB::connection()->getPdo()->beginTransaction();
+            if ($validator->fails()) {
+                $request['requestedAPI'] = $requestedAPI;
+            }
+            $output->msg = $this->verifyAccess($request);
+            if ($output->msg == 'SUCCESS')
+                $output = $this->$request['requestedAPI']($request);
+            \DB::connection()->getPdo()->commit();
+            return $this->returnOutput($output);
+        } catch (\PDOException $e) {
+            \DB::connection()->getPdo()->rollBack();
+            $output->msg = 'UNKNOWNERROR';
+            $this->returnOutput($output);
+        }
+    }
+
+    private function verifyAccess(Request $request)
+    {
+        if (in_array($request->requestedAPI, $this->ignoreVerifyAccess))
+            return 'SUCCESS';
+        if (!in_array($request->requestedAPI, $this->requestVerifyAccess))
+            return 'UNAUTHORIZEDREQUEST';
+        $this->userData = User::whereToken($request->token)->first(['id', 'company_id']);
+        if (!$this->userData)
+            return 'TOKENEXPIRED';
+        if (!Company::isActive($this->userData->company_id))
+            return 'INACTIVECOMPANY';
+        return 'SUCCESS';
+    }
+
+    private function returnOutput(\stdClass $output)
+    {
+        if (empty($output->msg))
+            $output->msg = 'SUCCESS';
+        $system_message = SystemMessage::whereMsg($output->msg)->first();
+        if ($system_message === null) {
+            $output->code = '404';
+            $output->message = 'Unknown error';
+        } else {
+            $output->code = $system_message->code;
+            $output->message = $system_message->message;
+        }
+
+        return response()->json($output);
+    }
+
+    /**
+     * @param Request $request
+     * @return \stdClass
+     */
+    private function login(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['email' => 'required|email', 'password' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        $token = User::verifyPassword($request['email'], $request['password']);
+        if (in_array($token, ['WRONGCREDENTIALS', 'INACTIVECOMPANY'])) {
+            $output->msg = $token;
+            $output->message =
+                [
+                    'WRONGCREDENTIALS' => 'Incorrect email or password',
+                    'INACTIVECOMPANY' => 'Subscription ended, Kindly contact your HR Department'
+                ][$output->msg];
+            return $output;
+        }
+        $output->token = $token;
+        if ($request->has('deviceId') && $request->has('deviceType') && $request->has('pushToken'))
+            User::updatePushInformation($token, $request->deviceId, $request->deviceType, $request->pushToken);
+        $output->company_name = User::getCompanyName($token);
+        return $output;
+    }
+
+
+    /**
+     * @param Request $request
+     * @return \stdClass
+     */
+    private function getIncomingRequests(Request $request)
+    {
+        $output = new \stdClass;
+        $output->incomingRequests = IncomingRequest::getIncomingRequests($this->userData->id, $this->userData->company_id);
+        if (!$output->incomingRequests) {
+            $output->msg = 'NORECORDS';
+        }
+        return $output;
+
+    }
+
+    private function getMyRequests(Request $request)
+    {
+        $output = new \stdClass;
+        $output->requests = \App\Request::getUserRequests($this->userData->id);
+        if (!$output->requests) {
+            $output->msg = 'NORECORDS';
+        }
+        return $output;
+    }
+
+    private function changePassword(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['newPassword' => 'required|min:6|max:32', 'oldPassword' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            $output->code = '108';
+            $output->message = 'There was an error changing your password';
+            return $output;
+        }
+        if (!User::changePassword($this->userData->id, $request['newPassword'], $request['oldPassword'])) {
+            $output->msg = 'INVALIDPARAMETER';
+            $output->code = '108';
+            $output->message = 'Old password is incorrect';
+        }
+
+        return $output;
+    }
+
+    private function passwordResetRequest(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['email' => 'required|email']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        if (!User::resetPasswordByEmail($request['email'])) {
+            $output->msg = 'INVALIDPARAMETER';
+            return $output;
+        }
+        return $output;
+    }
+
+    private function getAvailablePolicies(Request $request)
+    {
+        $output = new \stdClass;
+        $output->policies = User::getUserPolicies($this->userData->id);
+        if (!$output->policies) {
+            $output->msg = 'NORECORDS';
+        } else {
+            //id, requires_attachment, name,
+        }
+        return $output;
+    }
+
+    private function getUserDetails(Request $request)
+    {
+        $output = new \stdClass;
+        $output->userDetails = User::getUserDetails($this->userData->id);
+        if (!$output->userDetails) {
+            $output->msg = 'NORECORDS';
+        }
+        return $output;
+    }
+
+    private function getNotifications(Request $request)
+    {
+        $output = new \stdClass;
+        dd(2);
+        $output->notifications = Announcement::getUserNotifications($this->userData->id, $this->userData->company_id);
+        $output->unseen_count = Announcement::getUserNotificationsCount($this->userData->id, $this->userData->company_id);
+        if (!$output->notifications) {
+            $output->msg = 'NORECORDS';
+        }
+        return $output;
+    }
+
+    private function readNotifications(Request $request)
+    {
+        $output = new \stdClass();
+        $output->msg = Announcement::readUserNotification($this->userData->id, $this->userData->company_id);
+        return $output;
+    }
+
+    private function getRequestDetails(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['requestId' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        $output->statusHistory =
+            IncomingRequest::getStatusHistory(
+                $request['requestId'],
+                $this->userData->id,
+                $this->userData->company_id,
+                User::getUserRole($this->userData->id)->name == "HRAdmin"
+            );
+        if (!$output->statusHistory) {
+            $output->msg = 'INVALIDPARAMETER';
+        }
+        return $output;
+    }
+
+    private function respondToRequest(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['requestId' => 'required', 'response' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        if (empty($request['comment'])) {
+            $request['comment'] = null;
+        }
+        $r = \App\Request::find($request->requestId);
+        if (!$r) {
+            $output->msg = 'INVALIDPARAMETER';
+            return $output;
+        }
+        $adminStatus =
+            $r->currentCycle()->current_user_id == $this->userData->id ?
+                false :
+                ($r->currentCycle()->current_user_id == null && User::getUserRole($this->userData->id)->name == "HRAdmin") ? true : false;
+
+        $action = IncomingRequest::respondToRequest($request['requestId'], $request['response'], $this->userData->id, $request['comment'], $adminStatus, $this->userData->company_id);
+        if (!$action) {
+            $output->msg = 'INVALIDPARAMETER';
+        }
+        return $output;
+    }
+
+    private function uploadAttachment(Request $request)
+    {
+        $output = new \stdClass;
+        $result = Util::uploadImg($request, 'attachment', 'uploads/attachments');
+        if ($result->msg != "SUCCESS") {
+            $output->msg = $result->msg;
+            return $output;
+        }
+        $output->attachment = $result->file_name;
+        return $output;
+    }
+
+    private function sendHrRequest(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['policyId' => 'required', 'description' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        if (empty($request['attachment'])) {
+            $request['attachment'] = null;
+        }
+        $output->msg = \App\Request::sendHrRequest($request['policyId'], $this->userData->id, $request['description'], $request['attachment']);
+        return $output;
+    }
+
+
+    private function sendLeaveRequest(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['policyId' => 'required', 'description' => 'required', 'fromDate' => 'required', 'toDate' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        if (empty($request['attachment'])) {
+            $request['attachment'] = null;
+        }
+        $output->msg = \App\Request::sendLeaveRequest($request['policyId'], $this->userData->id, $request['description'], $request['attachment'], $request['fromDate'], $request['toDate']);
+        return $output;
+    }
+
+    private function cancelMyRequest(Request $request)
+    {
+        $output = new \stdClass;
+        $validator = \Validator::make($request->all(), ['requestId' => 'required']);
+        if ($validator->fails()) {
+            $output->msg = 'MISSINGPARAMETER';
+            return $output;
+        }
+        if (empty($request['comment'])) {
+            $request['comment'] = null;
+        }
+        $action = \App\Request::cancelRequest($request['requestId'], $this->userData->id, $request['comment'], $this->userData->company_id);
+        if (!$action) {
+            $output->msg = 'INVALIDPARAMETER';
+        }
+        return $output;
+    }
+}
+

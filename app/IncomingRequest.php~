@@ -1,0 +1,312 @@
+<?php
+
+namespace App;
+
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Collection;
+use App\Policy;
+/**
+ * App\IncomingRequest
+ *
+ * @property integer $id
+ * @property integer $request_id
+ * @property integer $handling_routine_id
+ * @property integer $current_user_id
+ * @property string $approval_type
+ * @property \Carbon\Carbon $created_at
+ * @property \Carbon\Carbon $updated_at
+ * @property-read \App\User $user
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereRequestId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereHandlingRoutineId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereCurrentUserId($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereApprovalType($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereCreatedAt($value)
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereUpdatedAt($value)
+ * @property boolean $active
+ * @property-read \App\Request $request
+ * @property-read \App\HandlingRoutine $handling_routine
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereActive($value)
+ * @property string $comment
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereComment($value)
+ * @property string $status
+ * @method static \Illuminate\Database\Query\Builder|\App\IncomingRequest whereStatus($value)
+ */
+class IncomingRequest extends Model
+{
+    protected $table = 'requests_approval_cycle';
+
+    public static function getIncomingRequests($userId, $companyId)
+    {
+        $requests= [];
+        if (User::getUserRole($userId)->name == 'HRAdmin') {
+            $requests = \DB::table('requests_approval_cycle as rac')
+                ->select(['r.id', 'p.name as request', 'u.name as sender', 'r.created_at as request_date', 'rac.approval_type', 'r.description', 'r.from_date', 'r.to_date', 'p.type',
+                    \DB::raw("(case when r.status = 'cancelled' then r.status else rac.status end) as status"),
+                    \DB::raw("(case when r.file_attachments is NULL then null else  r.file_attachments  end) as attachment")
+                ])
+                ->where('r.company_id', '=', $companyId)
+                ->where('rac.current_user_id', '=', $userId)
+                ->orWhere('rac.current_user_id', '=', null)
+                ->join('requests as r', 'r.id', '=', 'rac.request_id')
+                ->join('users as u', 'u.id', '=', 'r.user_id')
+                ->join('policies as p', 'p.id', '=', 'r.policy_id')
+                ->orderBy('request_date','DESC')
+                ->get();
+        }
+        else{
+            $requests = \DB::table('requests_approval_cycle as rac')
+                ->select(['r.id', 'p.name as request', 'u.name as sender', 'r.created_at as request_date', 'rac.approval_type', 'r.description', 'r.from_date', 'r.to_date', 'p.type',
+                    \DB::raw("(case when r.status = 'cancelled' then r.status else rac.status end) as status"),
+                    \DB::raw("(case when r.file_attachments is NULL then null else r.file_attachments  end)as attachment")
+                ])
+                ->where('r.company_id', '=', $companyId)
+                ->where('rac.current_user_id', '=', $userId)
+                ->join('requests as r', 'r.id', '=', 'rac.request_id')
+                ->join('users as u', 'u.id', '=', 'r.user_id')
+                ->join('policies as p', 'p.id', '=', 'r.policy_id')
+                ->orderBy('request_date','DESC')
+                ->get();
+        }
+        if (count($requests))
+            foreach ($requests as $request) {
+                if ($request->attachment == null || $request->attachment == '' || !\File::exists(public_path(env('UPLOAD_PATH') . $request->attachment)))
+                    $request->attachment = null;
+                else {
+                    dd($request);
+                    $request->attachment = \URL::asset(env('UPLOAD_PATH') . $requests->attachment);
+                }
+            }
+        return $requests;
+    }
+
+    public static function getStatusHistory($requestId, $userId, $companyId, $adminStatus)
+    {
+        $requests = \DB::table('requests_approval_cycle as rac')
+            ->select([
+                'rac.current_user_id as user_id',
+                \DB::raw("case when rac.current_user_id=$userId then 'You' when rac.current_user_id is null then 'HR' else u.name end as name"),
+                \DB::raw("case when rac.current_user_id is null then 'HR Administrator' else  u.title end as title "),
+                'rac.status',
+                'rac.comment',
+                \DB::raw("case when rac.updated_at is null then '...' else rac.updated_at end as date")
+            ])
+            ->where('rac.request_id', '=', $requestId)
+            //authorization check either user is requester or one of the receivers
+            ->whereIn('rac.request_id', function ($query) use ($userId, $adminStatus, $companyId) {
+                if ($adminStatus)
+                    $query->select('rac.request_id')
+                        ->from('requests_approval_cycle as rac')
+                        ->join('requests as r', 'r.id', '=', 'rac.request_id')
+                        ->leftJoin('users as u', 'u.id', '=', 'rac.current_user_id')
+                        ->where(function ($query) use ($userId, $companyId) {
+                            $query->where('rac.current_user_id', '=', $userId)
+                                ->where('r.company_id', '=', $companyId)
+                                ->orWhereNull('rac.current_user_id')
+                                ->orWhere('r.user_id', $userId);
+                        });
+                else
+                    $query->select('rac.request_id')
+                        ->from('requests_approval_cycle as rac')
+                        ->join('requests as r', 'r.id', '=', 'rac.request_id')
+                        ->join('users as u', 'u.id', '=', 'rac.current_user_id')
+                        ->where(function ($query) use ($userId, $companyId) {
+                            $query->where('rac.current_user_id', '=', $userId)
+                                ->where('r.company_id', '=', $companyId)
+                                ->orWhere('r.user_id', $userId);
+                        });
+            })
+            //end of authorization check
+            ->join('requests as r', 'r.id', '=', 'rac.request_id')
+            ->leftJoin('users as u', 'u.id', '<=>', 'rac.current_user_id')
+            ->get();
+
+        return $requests;
+    }
+
+    public static function respondToRequest($requestId, $action, $userId, $comment = null, $adminStatus, $companyId)
+    {
+        $requestData = IncomingRequest::validateResponse($requestId, $action, $userId, $companyId, $adminStatus);
+        if (!$requestData) {
+            return false;
+        }
+        //update the current record with the response
+        $query = \DB::table('requests_approval_cycle as rac')
+            ->where('rac.request_id', '=', $requestId)
+            ->where('status', '=', 'pending');
+        if ($adminStatus)
+            $query = $query->whereNull('rac.current_user_id');
+        else
+            $query = $query->where('rac.current_user_id', '=', $userId);
+
+        $query->update(['rac.status' => $action, 'rac.updated_at' => Carbon::now()->toDateTimeString(), 'comment' => $comment]);
+
+        $nextManager = User::getNextManager($requestId, $companyId, $requestData->managers_ids, $requestData->managers_policies);
+        if(!$nextManager)
+            return false;
+        //update final request status in case action is 'denied' or current manager is the last one
+        if ($action == 'denied' || $nextManager->id == null) {
+            Request::updateRequestStatus($requestId, $action);
+            Announcement::insertUserNotification($requestData->policy_type, 'Your request has been ' . $action, $userId, '"'.$requestData->user_id.'"', $companyId);
+            PushNotifications::sendWithCountByUserId($requestData->target_id, $companyId, $action);
+        } else {
+            \DB::table('requests_approval_cycle')
+                ->insert(['request_id' => $requestId, 'current_user_id' => $nextManager->id, 'approval_type' => $nextManager->policy, 'updated_at' => null]);
+            Announcement::insertUserNotification($requestData->policy_type, "You have a new incoming request", $userId, '"'.$nextManager->id.'"', $companyId);
+            PushNotifications::sendWithCountByUserId( $nextManager->id, $companyId, "new");
+
+        }
+        return true;
+    }
+
+    public static function validateResponse($requestId, $action, $userId, $companyId, $adminStatus)
+    {
+        //validate the given response existed
+        if (!in_array($action, ['reviewed', 'accepted', 'denied'])) {
+            return false;
+        }
+        //validate the given response allowed and returns current list of line managers ids & line managers policies
+        $requestData = null;
+        $query = "SELECT
+              u.line_managers AS managers_ids,
+              u.id AS target_id,
+              p.type AS policy_type,
+              p.id AS policy_id,
+              r.user_id AS user_id
+              FROM requests_approval_cycle AS rac
+              JOIN requests AS r ON r.id=rac.request_id
+              JOIN users AS u ON u.id = r.user_id
+              JOIN policies AS p ON p.id=r.policy_id
+              WHERE rac.request_id=?
+              AND rac.status='pending'
+              AND r.status='pending'
+              AND r.company_id=?
+              AND ((rac.approval_type='review' AND 'reviewed'=?) OR (rac.approval_type='approve' AND ( 'accepted'=? OR 'denied'=?)))";
+        $bindings = [
+            $requestId,
+            $companyId,
+            $action,
+            $action,
+            $action
+        ];
+        if ($adminStatus) {
+            $query = $query . ' AND rac.current_user_id IS NULL';
+        } else {
+            $query = $query . ' AND rac.current_user_id=?';
+            $bindings[] = $userId;
+        }
+
+        $requestData = \DB::selectOne($query, $bindings);
+        if (!$requestData) {
+            return false;
+        }
+        $requestData->managers_policies = Policy::determineSpecifics($requestData->user_id, $requestData->policy_id)->line_managers;
+        return $requestData;
+    }
+
+    /**
+     * @param null $userId
+     * @param null $from
+     * @param null $to
+     * @return Collection
+     */
+    public static function getRequestsLog($userId = null, $from = null, $to = null)
+    {
+        $hasWhere = false;
+        $query = "SELECT r.id, u.employee_id, u.name AS user_name, p.type AS policy_type, p.name AS policy_name, r.status, r.description, r.created_at, r.updated_at, r.from_date, r.to_date, r.file_attachments
+            FROM requests AS r
+            JOIN users AS u ON u.id = r.user_id
+            JOIN policies AS p ON p.id=r.policy_id";
+        $binding = [];
+        if ($userId) {
+            $hasWhere = true;
+            $query .=
+                " WHERE r.user_id=?";
+            $binding[] = $userId;
+        }
+        if ($from) {
+            $hasWhere = true;
+            $query .= $hasWhere ? " AND (r.created_at >=? OR r.updated_at>=?)" : " WHERE (r.created_at >=? OR r.updated_at>=?)";
+            $binding[] = Carbon::parse($from);
+            $binding[] = Carbon::parse($from);
+        }
+        if ($to) {
+            $query .= $hasWhere ? " AND (r.created_at <=? OR r.updated_at<=?)" : " WHERE (r.created_at <=? OR r.updated_at<=?)";
+            $binding[] = Carbon::parse($to);
+            $binding[] = Carbon::parse($to);
+        }
+        $logs = \DB::select($query, $binding);
+
+        $logCollection = Collection::make();
+        foreach ($logs as $logItem) {
+            $item = new \stdClass();
+            $item->employeeId = $logItem->employee_id;
+            $item->employeeName = $logItem->user_name;
+            $item->policyName = $logItem->policy_name;
+            $item->policyType = $logItem->policy_type;
+            $item->attachment = $logItem->file_attachments;
+            $item->date = Carbon::parse($logItem->created_at)->toDateTimeString();
+            if ($item->policyType == 'leave') {
+                $item->from = $logItem->from_date;
+                $item->to = $logItem->to_date;
+            }
+            $item->status = 'Pending';
+            $item->action = "Requested";
+            $item->description = $logItem->description;
+            $item->log = sprintf(
+                "Employee %s ( ID: %s ) has requested the %s policy %s %s on %s with %s and the description %s",
+                $item->employeeName,
+                $item->employeeId,
+                $item->policyType,
+                $item->policyName,
+                '(<a href="' . \URL::action('LogsController@getRequestDetails',['id'=>$logItem->id]) . '">click to view</a>)',
+                $item->date,
+                $item->attachment ? 'the attachment (<a href="' . \URL::asset(env('UPLOAD_PATH')) . $item->attachment . '">click to view</a>)' : "No Attachments",
+                $item->description);
+            $logCollection->push($item);
+            if ($logItem->status != 'pending') {
+                $item = new \stdClass();
+                $item->employeeId = $logItem->employee_id;
+                $item->employeeName = $logItem->user_name;
+                $item->policyName = $logItem->policy_name;
+                $item->policyType = $logItem->policy_type;
+                $item->action = "Status Changed";
+                $item->attachment = $logItem->file_attachments;
+                $item->date = Carbon::parse($logItem->updated_at)->toDateTimeString();
+                if ($item->policyType == 'leave') {
+                    $item->from = $logItem->from_date;
+                    $item->to = $logItem->to_date;
+                }
+                $item->status = $logItem->status;
+                $item->description = $logItem->description;
+                $item->log = sprintf(
+                    "Employee %s ( ID: %s ) %s request ( %s :  %s ) has been %s",
+                    $item->employeeName,
+                    $item->employeeId,
+                    $item->policyType,
+                    $item->policyName,
+                    '<a href="' . \URL::to('') . '">click to view</a>',
+                    $item->status);
+                $logCollection->push($item);
+            }
+        }
+        return $logCollection;
+    }
+
+    public function user()
+    {
+        return $this->belongsTo('App\User', 'current_user_id');
+    }
+
+    public function request()
+    {
+        return $this->belongsTo('App\Request', 'request_id');
+    }
+
+    public function handling_routine()
+    {
+        return $this->belongsTo('App\HandlingRoutine', 'handling_routine_id');
+    }
+}
+

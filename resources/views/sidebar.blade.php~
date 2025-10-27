@@ -1,0 +1,126 @@
+<!-- BEGIN SIDEBAR -->
+<div class="page-sidebar-wrapper">
+    <!-- DOC: Set data-auto-scroll="false" to disable the sidebar from auto scrolling/focusing -->
+    <!-- DOC: Change data-auto-speed="200" to adjust the sub menu slide up/down speed -->
+    <div class="page-sidebar navbar-collapse collapse">
+        <!-- BEGIN SIDEBAR MENU -->
+        <!-- DOC: Apply "page-sidebar-menu-light" class right after "page-sidebar-menu" to enable light sidebar menu style(without borders) -->
+        <!-- DOC: Apply "page-sidebar-menu-hover-submenu" class right after "page-sidebar-menu" to enable hoverable(hover vs accordion) sub menu mode -->
+        <!-- DOC: Apply "page-sidebar-menu-closed" class right after "page-sidebar-menu" to collapse("page-sidebar-closed" class must be applied to the body element) the sidebar sub menu mode -->
+        <!-- DOC: Set data-auto-scroll="false" to disable the sidebar from auto scrolling/focusing -->
+        <!-- DOC: Set data-keep-expand="true" to keep the submenues expanded -->
+        <!-- DOC: Set data-auto-speed="200" to adjust the sub menu slide up/down speed -->
+
+        <ul class="page-sidebar-menu page-sidebar-menu-hover-accordion page-sidebar-menu-closed"
+            data-keep-expanded="false" data-auto-scroll="true" data-slide-speed="200">
+            <li class="@if(Request::is('dashboard')) active @endif">
+                <a href="{{URL::to('dashboard')}}">
+                    <i class="fa fa-dashboard"></i>
+                    Dashboard</a>
+            </li>
+            <li class="@if(Request::is('dashboard/announcements*')) active @endif">
+                <a href="{{ URL::to('dashboard/announcements') }}">
+                    <i class="fa fa-bullhorn"></i>
+                    Announcements</a>
+            </li>
+            {{--<li class="@if(Request::is('dashboard/my/incoming-hr*')) active @endif">--}}
+                {{--<a href="{{ URL::to('dashboard/my/incoming-hr') }}">--}}
+                    {{--<i class="fa fa-arrow-circle-o-down"></i>--}}
+                    {{--<label class="badge badge-active">{{ Auth::user()->getIncomingRequestsCount('hr') }}</label>--}}
+                    {{--Incoming HR Requests</a>--}}
+            {{--</li>--}}
+            {{--<li class="@if(Request::is('dashboard/my/incoming-leave*')) active @endif">--}}
+
+                {{--<a href="{{ URL::to('dashboard/my/incoming-leave') }}">--}}
+                    {{--<i class="fa fa-arrow-circle-o-down"></i>--}}
+                    {{--<label class="badge badge-active">{{ Auth::user()->getIncomingRequestsCount('leave') }}</label>--}}
+                    {{--Incoming Leave Requests</a>--}}
+            {{--</li>--}}
+            {{--<li class="@if(Request::is('dashboard/my/requests*')) active @endif">--}}
+                {{--<a href="{{ URL::to('dashboard/my/requests') }}">--}}
+                    {{--<i class="fa fa-arrow-circle-o-up"></i>--}}
+                    {{--My Requests</a>--}}
+            {{--</li>--}}
+            @if(Auth::user()->admin)
+                <li class="@if(Request::is('dashboard/database*')) active open @endif">
+                    <a href="javascript:">
+                        <i class="fa fa-database"></i>
+                        <span class="title">Database</span>
+                        <span class="arrow "></span>
+                    </a>
+                    <ul class="sub-menu">
+                        <li class="@if(Request::is('dashboard/database/users*')) active @endif">
+                            <a href="{{ URL::action('UsersController@getList') }}">
+                                <i class="fa fa-users"></i>
+                                Employees
+                            </a>
+                        </li>
+                        <li class="@if(Request::is('dashboard/database/departments*')) active @endif">
+                            <a href="{{ URL::action('DepartmentsController@getList') }}">
+                                <i class="fa fa-building"></i>
+                                Departments
+                            </a>
+                        </li>
+                        <li class="@if(Request::is('dashboard/database/groups*')) active @endif">
+                            <a href="{{ URL::action('GroupsController@getList') }}">
+                                <i class="fa fa-group"></i>
+                                Groups
+                            </a>
+                        </li>
+                    </ul>
+                </li>
+                <li class="@if(Request::is('dashboard/user-settings*') || Request::is('policies*')) active open @endif">
+                    <a href="javascript:">
+                        <i class="fa fa-globe"></i>
+                        <span class="title">Company Settings</span>
+                        <span class="arrow "></span>
+                    </a>
+                    <ul class="sub-menu">
+                        <li class="@if(Request::is('policies*')) active open @endif">
+                            <a href="javascript:">
+                                <i class="fa fa-gears"></i>
+                                <span class="title">Policy Settings</span>
+                                <span class="arrow "></span>
+                            </a>
+                            <ul class="sub-menu">
+                                <li class="@if(Request::is('policies//leave*')) active @endif">
+                                    <a href="{{ URL::action('PolicyController@get',['type'=>'leave']) }}">
+                                        <i class="fa fa-ticket"></i>
+                                        Leave Policies</a>
+                                </li>
+                                <li class="@if(Request::is('policies//hr*')) active @endif">
+                                    <a href="{{URL::action('PolicyController@get',['type'=>'hr'])}}">
+                                        <i class="fa fa-ticket"></i>
+                                        HR Policies
+                                    </a>
+                                </li>
+                            </ul>
+                        </li>
+                        <li class="@if(Request::is('dashboard/user-settings/compensation*')) active @endif">
+                            <a href="{{ URL::action('CompensationController@getList') }}">
+                                <i class="fa fa-list-alt"></i>
+                                Comp. & Benefits</a>
+                        </li>
+                        <li class="@if(Request::is('dashboard/user-settings/announcements*')) active @endif">
+                            <a href="{{ URL::to('dashboard/user-settings/announcements') }}">
+                                <i class="fa fa-bullhorn"></i>
+                                Announcements</a>
+                        </li>
+                        <li class="@if(Request::is('dashboard/user-settings/religion*')) active @endif">
+                            <a href="{{ URL::action('ReligionController@getList') }}">
+                                <i class="fa fa-tencent-weibo"></i>
+                                Religions</a>
+                        </li>
+                        <li class="@if(Request::is('dashboard/user-settings/location*')) active @endif">
+                            <a href="{{ URL::action('LocationController@getList') }}">
+                                <i class="fa fa-map"></i>
+                                Locations</a>
+                        </li>
+                    </ul>
+                </li>
+            @endif
+        </ul>
+        <!-- END SIDEBAR MENU -->
+    </div>
+</div>
+<!-- END SIDEBAR -->

@@ -1,0 +1,121 @@
+@extends('layout')
+
+@section('extra_css')
+    <link href="{{ URL::asset('assets/global/css/components.css')}}" id="style_components" rel="stylesheet"
+          type="text/css"/>
+    <link href="{{ URL::asset('assets/global/css/plugins.css')}}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/admin/layout/css/layout.css')}}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/admin/layout/css/custom.css')}}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/global/plugins/select2/select2.min.css')}}" type="text/css"/>
+@endsection
+
+@section('extra_js')
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/jquery-validation/js/jquery.validate.min.js')}}"></script>
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/jquery-validation/js/additional-methods.min.js')}}"></script>
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/bootstrap-wizard/jquery.bootstrap.wizard.min.js')}}"></script>
+    <script type="text/javascript" src="{{ URL::asset('assets/global/plugins/select2/select2.min.js')}}"></script>
+    <!-- END PAGE LEVEL PLUGINS -->
+    <!-- BEGIN PAGE LEVEL SCRIPTS -->
+    <script src="{{ URL::asset('assets/global/scripts/metronic.js')}}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/layout/scripts/layout.js')}}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/layout/scripts/quick-sidebar.js')}}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/pages/scripts/form-wizard-department.js')}}"></script>
+@endsection
+
+@section('decent_scripts')
+    FormWizard.init();
+@endsection
+
+@section('content')
+    @include('partials.errors')
+    <div class="portlet box blue" id="add_request">
+        <div class="portlet-title">
+            <div class="caption">
+                <i class="fa fa-circle-o-notch"></i> {{ $policy->name }}
+                <i class="fa fa-arrow-down pull-right"></i>
+            </div>
+        </div>
+        <div class="portlet-body form">
+            <form method="post" class="form-horizontal" action="{{ URL::action('UserController@SaveRequest') }}">
+                {!! csrf_field() !!}
+                <input type="hidden" name="type" value="{{$policy->type}}">
+                <div class="form-body">
+                    <div class="form-group">
+                        <div class="lead text-center">{{ $policy->information }}</div>
+                    </div>
+                    @if($policy->type == 'leave')
+			    <div class="form-group" style="margin-left: 20px;;">
+		                <div class="col-md-push-1 help-block">
+		                    You currently have: {{$policy->leave_days}} Leave days
+		                </div>
+		            </div>
+                        <div class="form-group">
+                            <label for="from_date" class="control-label col-md-3">
+                                From
+                                <label class="required">*</label>
+                            </label>
+
+                            <div class="col-md-4">
+                                <input id="from_date" type="date" name="from_date" class="form-control">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="to_date" class="control-label col-md-3">
+                                To
+                                <label class="required">*</label>
+                            </label>
+
+                            <div class="col-md-4">
+                                <input id="to_date" type="date" name="to_date" class="form-control">
+                            </div>
+                        </div>
+                    @endif
+                    <div class="form-group">
+                        <label for="description" class="control-label col-md-3">
+                            Add a Comment:
+                            <label class="required" aria-required="true">
+                                *
+                            </label>
+                        </label>
+
+                        <div class="col-md-4">
+                            <textarea name="description" class="form-control" id="description"></textarea>
+                        </div>
+                    </div>
+                    @if($policy->requires_attachment)
+                        <div class="form-group">
+                            <label for="file_attachment" class="control-label col-md-3">
+                                Supply Documents:
+                                <label class="required" aria-required="true">
+                                    *
+                                </label>
+                            </label>
+
+                            <div class="col-md-4">
+                                <input name="file_attachment" type="file" class="form-control" id="file_attachment">
+                            </div>
+                        </div>
+                    @endif
+                </div>
+                <div class="form-actions">
+                    <div class="center-block">
+                        <div class="col-xs-12 col-md-8 col-md-push-4">
+                            <div class="center-block">
+                                <button type="submit" class="btn btn-success">
+                                    Apply <i class="m-icon-swapright m-icon-white"></i>
+                                </button>
+                                <a href="{{ URL::to('dashboard/my/requests') }}" class="btn btn-danger">
+                                    Cancel <i class="m-icon-swapright m-icon-white"></i>
+                                </a>
+                            </div>
+
+                        </div>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+@endsection

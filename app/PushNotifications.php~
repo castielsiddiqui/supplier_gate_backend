@@ -1,0 +1,250 @@
+<?php
+namespace App;
+class PushNotifications
+{
+    static $googleApiKey = 'AIzaSyCoE6TkWrpmOaYUM_4hXnDGENNGJs1Jp-4';
+    static $iosDevelopmentCertificate = 'certs/dev.pem';
+    static $iosProductionCertificate = 'certs/prod.pem';
+    static $iosPassPhrase = 'iman';
+    static $whatWasPushed = [];
+    /**
+     * Holds the Notification Messages
+     * @var array
+     */
+    static $messages = [
+        'review' => 'Your request has been reviewed',
+        'accept' => 'Your request has been accepted',
+        'deny' => 'Your request has been denied',
+        'reviewed' => 'Your request has been reviewed',
+        'accepted' => 'Your request has been accepted',
+        'denied' => 'Your request has been denied',
+        'new' => 'You have a new incoming request'
+    ];
+
+    public static function sendTargeted($target, $targets = null, $message)
+    {
+        $pushes = [];
+        switch ($target) {
+            case 'all':
+                $pushes = User::getUsersPushInformation(\Auth::user()->company_id);
+                break;
+            case 'user':
+                $pushes = User::getUsersPushInformationFiltered(\Auth::user()->company_id, $targets);
+                break;
+            case 'department':
+                $userIds = [];
+                foreach ($targets as $departmentId) {
+                    $users = Department::getUsers($departmentId);
+                    foreach ($users as $user)
+                        $userIds[] = $user->id;
+                }
+                $pushes = User::getUsersPushInformationFiltered(\Auth::user()->company_id, array_unique($userIds));
+                break;
+            case 'group':
+                $userIds = [];
+                foreach ($targets as $groupId) {
+                    $users = Group::getUsers($groupId);
+                    foreach ($users as $user)
+                        $userIds[] = $user->id;
+                }
+                $pushes = User::getUsersPushInformationFiltered(\Auth::user()->company_id, array_unique($userIds));
+                break;
+            default:
+                break;
+        }
+        //Filtering all iOS and Android Pushes
+        $iosPushes = array_filter($pushes, function ($item) {
+            return $item['type'] == 1;
+        });
+        $androidPushes = array_filter($pushes, function ($item) {
+            return $item['type'] == 2;
+        });
+        PushNotifications::$whatWasPushed = [];
+        PushNotifications::send($iosPushes, 1, 'announcement',
+            ['message' => $message]);
+        PushNotifications::send($androidPushes, 2, 'announcement',
+            ['message' => $message]);
+        //dd(PushNotifications::$whatWasPushed);
+    }
+
+    /**
+     * @param $pushInformation array|object|\stdClass that contains token and other information
+     * @param $deviceType int either 1 'iOS' or 2 'Android'
+     * @param $status string represents a key in the Notification Messages Array
+     * @param array $extraData
+     * @return array
+     */
+    public static function send($pushInformation, $deviceType, $status, $extraData = [])
+    {
+        $data = !in_array($status, array_keys(PushNotifications::$messages)) ?
+            [
+                'status' => $status
+            ]
+            :
+            [
+                'message' => PushNotifications::$messages[$status],
+                'status' => $status
+            ];
+
+        $data = array_merge($data, $extraData);
+        switch ($deviceType) {
+            case 1:
+                if (env('APP_DEBUG') == true) {
+                    if (is_array($pushInformation) && !array_key_exists('token',$pushInformation))
+                        PushNotifications::push_ios($pushInformation, $data['message'],
+                            public_path(PushNotifications::$iosDevelopmentCertificate),
+                            PushNotifications::$iosPassPhrase, $data, false);
+                    else
+                        PushNotifications::push_ios([$pushInformation], $data['message'],
+                            public_path(PushNotifications::$iosDevelopmentCertificate),
+                            PushNotifications::$iosPassPhrase, $data, false);
+                } else {
+                    if (is_array($pushInformation) && !array_key_exists('token',$pushInformation))
+                        PushNotifications::push_ios($pushInformation, $data['message'],
+                            public_path(PushNotifications::$iosProductionCertificate),
+                            PushNotifications::$iosPassPhrase, $data, true);
+                    else
+                        PushNotifications::push_ios([$pushInformation], $data['message'],
+                            public_path(PushNotifications::$iosProductionCertificate),
+                            PushNotifications::$iosPassPhrase, $data, true);
+                }
+                break;
+            case 2:
+                if (is_array($pushInformation) && !array_key_exists('token',$pushInformation))
+                    foreach ($pushInformation as $item) {
+                        PushNotifications::push_android($item, $data);
+                    }
+                else
+                    PushNotifications::push_android($pushInformation, $data);
+
+                break;
+        }
+    }
+
+    /**
+     * Modified the internal operation of this function
+     * Removed the error logging you can re-add it
+     * It abides to the rules of Apple Notification System
+     *
+     * @see http://stackoverflow.com/questions/28995197/apns-php-stream-socket-client-failed-to-enable-crypto
+     * @param array $pushes
+     * @param string $message
+     * @param string $notificationCert Full path to the certificate
+     * @param string $passPhrase
+     * @param array|null $data
+     * @param bool $production
+     * @throws \Exception when the exception thrown is Failed to enable crypto,
+     *                      this indicates that either:
+     *                       1: the pass-phrase is incorrect
+     *                       2: you did not provide the full path to the certificate
+     */
+    private static function push_ios(array $pushes, $message, $notificationCert, $passPhrase, array $data = null, $production = false)
+    {
+
+// Setting the remote socket address
+        $remoteSocket = null;
+        if ($production) {
+            $remoteSocket = 'ssl://gateway.push.apple.com:2195';
+        } else {
+            $remoteSocket = 'ssl://gateway.sandbox.push.apple.com:2195';
+        }
+
+// Creating our context
+// Enabling SSL, with the certificate and pass phrase
+        $context = stream_context_create();
+        $context_options = [
+            'ssl' => [
+                'local_cert' => $notificationCert,
+                'passphrase' => $passPhrase
+            ]
+        ];
+        stream_context_set_option($context, $context_options);
+// Check to see how many streams opened
+        $notificationStream = stream_socket_client(
+            $remoteSocket,
+            $error,
+            $error_string,
+            ini_get("default_socket_timeout"), // default PHP timeout can be set explicitly
+            STREAM_CLIENT_CONNECT | STREAM_CLIENT_PERSISTENT,
+            $context
+        );
+
+// Check to see if we have a stream
+        if (!$notificationStream) {
+            return;
+        }
+// Sending the notification to the $device_tokens list
+// Notes regarding moving the stream_socket_client() initializing from inside
+// the loop to the outer section
+// can be found in this reference
+// http://stackoverflow.com/questions/28995197/apns-php-stream-socket-client-failed-to-enable-crypto
+        foreach ($pushes as $push) {
+            // Prepare our payload
+            $body = [
+                'aps' => [
+                    'alert' => $message,
+                    'sound' => 'default',
+                    'data' => $data,
+                    'content-available' => "1"
+                ]
+            ];
+            //check to see if data has a count
+            if (!array_key_exists('unseen_count', $body['aps']['data']))
+                $body['aps']['data']['unseen_count'] = Announcement::getUserNotificationsCount($push['id'], \Auth::user()->company_id);
+            PushNotifications::$whatWasPushed['iOS'][] = $body;
+            $body = json_encode($body);
+            $notification = chr(0) . pack('n', 32) . pack('H*', $push['token']) . pack('n', strlen($body)) . $body;
+            fwrite($notificationStream, $notification, strlen($notification));
+        }
+
+// Closing the stream
+        @socket_close($notificationStream);
+        @fclose($notificationStream);
+    }
+
+    private static function push_android($push, $data)
+    {
+
+// Set POST variables
+        $url = 'https://gcm-http.googleapis.com/gcm/send';
+
+        $fields = ['to' => $push['token'], 'data' => $data];
+        if (!array_key_exists('unseen_count', $fields['data']))
+            $fields['data']['unseen_count'] = Announcement::getUserNotificationsCount($push['id'], \Auth::user()->company_id);
+        PushNotifications::$whatWasPushed['Android'][] = $fields;
+        $headers = array('Authorization: key=' . PushNotifications::$googleApiKey, 'Content-Type: application/json');
+// Open connection
+        $ch = \curl_init();
+
+// Set the url, number of POST vars, POST data
+        \curl_setopt($ch, CURLOPT_URL, $url);
+
+        \curl_setopt($ch, CURLOPT_POST, true);
+        \curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        \curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+
+// Disabling SSL Certificate support temporarily
+        \curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+
+        \curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($fields));
+
+        $result = \curl_exec($ch);
+        if ($result === FALSE) {
+            $result = \curl_error($ch);
+        }
+
+// Close connection
+        \curl_close($ch);
+        return $result;
+    }
+
+    public static function sendWithCountByUserId($userId, $companyId, $status)
+    {
+        //Sending push notifications
+        $pushInformation = User::getPushInformation($userId);
+        if ($pushInformation) {
+            $unseenCount = Announcement::getUserNotificationsCount($userId, $companyId);
+            PushNotifications::send($pushInformation, $pushInformation['type'], $status, ['unseen_count' => $unseenCount]);
+        }
+    }
+}

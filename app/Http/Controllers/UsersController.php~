@@ -1,0 +1,393 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Compensation;
+use App\Leave;
+use App\Policy;
+use App\PolicySpecific;
+use App\PolicySpecifics;
+use App\User;
+use App\UserCompensation;
+use App\UserFamily;
+use App\UserLeavesBalance;
+use App\UserPolicy;
+use App\Util;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+
+use App\Http\Requests;
+use App\Http\Controllers\Controller;
+
+/**
+ * Class UsersController
+ * @package App\Http\Controllers
+ */
+class UsersController extends Controller
+{
+    // Lets handle our users, elegantly
+    /**
+     * @return mixed
+     */
+    public function getList()
+    {
+
+        $page = [
+            'title' => 'Users'
+        ];
+
+        $output = [];
+        /** @var User $user */
+        foreach (User::withTrashed()->get(['id', 'email', 'name', 'employee_id', 'department_id', 'group_id', 'deleted_at']) as $user) {
+            $temporary_user = new \stdClass();
+            $temporary_user->id = $user->id;
+            $temporary_user->name = $user->name;
+            $temporary_user->employee_id = $user->employee_id;
+            $temporary_user->email = $user->email;
+            $temporary_user->department_name = $user->getDepartmentName();
+            $temporary_user->group_name = $user->getGroupName();
+            $temporary_user->active = false;
+            if ($user->deleted_at == null)
+                $temporary_user->active = true;
+//            $temporary_user->active = $user->deleted_at;
+            $temporary_user->familyMembers = $user->getFamilyMembers();
+            $output[] = $temporary_user;
+        }
+        $page['users'] = $output;
+        return view('admin.database.users.index')->withPage($page);
+    }
+
+    /**
+     * @param $id
+     * @return $this
+     */
+    public function getEdit($id)
+    {
+        /** @var User $user */
+        $user = User::find($id);
+        if (!$user)
+            return redirect()->back()->withErrors('Incorrect action');
+
+
+        $page = [
+            'title' => 'Users'
+        ];
+
+        $temporary_user = new \stdClass();
+
+        $temporary_user->id = $user->id;
+        //Employee Details
+        $temporary_user->name = $user->name;
+        $temporary_user->employee_id = $user->employee_id;
+        $temporary_user->company_email = $user->email;
+        $temporary_user->company_phone = $user->company_phone;
+        $temporary_user->company_po_box = $user->company_po_box;
+        //Personal Details
+        $temporary_user->gender = $user->gender;
+        $temporary_user->email = $user->company_email;
+        $temporary_user->religion = $user->religion;
+        $temporary_user->current_address = $user->current_address;
+        $temporary_user->mobile = $user->mobile;
+        $temporary_user->home_country_address = $user->home_country_address;
+        $temporary_user->home_country_contact_number = $user->home_country_contact_number;
+        $temporary_user->original_po_box = $user->original_po_box;
+        $temporary_user->nationality = $user->nationality;
+        $temporary_user->marital_status = $user->marital_status;
+        $temporary_user->visa_expiry_date = $user->visa_expiry_date;
+        $temporary_user->medical_insurance_expiry_date = $user->medical_insurance_expiry_date;
+        $temporary_user->line_managers = $user->line_managers;
+        $temporary_user->original_phone = $user->original_phone;
+        $temporary_user->department_id = $user->department_id;
+        $temporary_user->title = $user->title;
+        $temporary_user->join_date = $user->join_date;
+        $temporary_user->location_id = $user->location_id;
+        $temporary_user->leave_balances = $user->getAllLeaveBalancesForEditing();
+        $temporary_user->compensations = $user->getCompensationsForEditing();
+//        dd($temporary_user);
+        return view('admin.database.users.edit')->withPage($page)->withUser($temporary_user);
+
+    }
+
+    /**
+     * @param Request $request
+     */
+    public function postUpdateLeaveBalances(Request $request)
+    {
+        $this->validate($request, ['user_id' => 'required', 'leave_balance' => 'required']);
+        /** @var User $user */
+        $user = User::find($request->user_id);
+        $leaves = [];
+        foreach ($request->leave_balance as $key => $value)
+            $leaves[$key] = ['amount' => $value];
+        if ($user)
+            $user->raw_leaves()->sync($leaves);
+        return redirect(action('UsersController@getEdit', ['id' => $request->user_id]).'#tab_5-5');
+    }
+
+    public function postUpdateCompensationBalance(Request $request)
+    {
+        $this->validate($request, ['user_id' => 'required', 'compensations' => 'required']);
+        /** @var User $user */
+        $user = User::find($request->user_id);
+        $compensations = [];
+        foreach ($request->compensations as $key => $value)
+            $compensations[$key] = ['current_value' => $value];
+        if ($user)
+            $user->compensations()->sync($compensations);
+        return redirect(action('UsersController@getEdit', ['id' => $request->user_id]).'#tab_6-6');
+    }
+
+    public function postUpdateUserDetails(Request $request)
+    {
+//        dd($request->all());
+        /** @var User $user */
+        $user = User::findOrFail($request->user_id);
+        $page = [
+//            'breadcrumbs' => Util::GetBreadcrumbs(['dashboard', 'database', 'users']) + [['name' => 'Edit ' . $user->name, 'url' => '#']],
+        ];
+        $hash = '1-1';
+        switch ($request->case) {
+            case 'general':
+                $rules = ["user_id" => "required",
+                    "case" => "required",
+                    "employee_id" => "required",
+                    "name" => "required",
+                    "company_email" => "required",
+                    "company_phone" => "required",
+                    "company_po_box" => "required"
+                ];
+                $this->validate($request, $rules);
+                $user->employee_id = $request->employee_id;
+                $user->name = $request->name;
+                $user->email = $request->company_email;
+                $user->company_phone = $request->company_phone;
+                $user->company_phone_code = $request->company_phone_code;
+                $user->company_po_box = $request->company_po_box;
+                $user->save();
+                break;
+            case 'personal':
+                $hash = '2-2';
+                $rules = ["user_id" => "required",
+                    "case" => "required",
+                    "gender" => "",
+                    "email" => "",
+                    "religion" => "required",
+                    "current_address" => "",
+                    "original_phone" => "",
+                    "home_country_address" => "",
+                    "home_country_contact_number" => "",
+                    "original_po_box" => "",
+                    "nationality" => "required|not_in:Select",
+                    "marital_status" => "",
+                    "visa_expiry_date" => "required|date",
+                    "medical_insurance_expiry_date" => "required|date"
+                ];
+                $this->validate($request, $rules);
+                $user->gender = $request->gender;
+                $user->company_email = $request->email;
+                $user->religion = $request->religion;
+                $user->current_address = $request->current_address;
+                $user->original_phone = $request->original_phone;
+                $user->home_country_address = $request->home_country_address;
+                $user->home_country_contact_number = $request->home_country_contact_number;
+                $user->original_po_box = $request->original_po_box;
+                $user->nationality = $request->nationality;
+                $user->marital_status = $request->marital_status;
+                $user->visa_expiry_date = $request->visa_expiry_date;
+                $user->medical_insurance_expiry_date = $request->medical_insurance_expiry_date;
+                $user->save();
+                break;
+            case 'job':
+                $hash = '3-3';
+                $user->department_id = $request->department_id;
+                if ($request->group_id != 'Not Assigned')
+                    $user->group_id = $request->group_id;
+                $user->title = $request->title;
+                if ($request->join_date != null)
+                    $user->join_date = $request->join_date;
+                $user->location_id = $request->location_id;
+                $user->save();
+                break;
+        }
+        return redirect(action('UsersController@getEdit', ['id' => $request->user_id]).'#tab_'.$hash);
+    }
+
+    public function postUpdateUserHandlingDetails(Request $request)
+    {
+        // Handling Routine
+        $user = User::findOrFail($request->user_id);
+        $line_managers = '';
+        foreach ($request->handling_routine as $handler) {
+            $line_managers .= $handler['user_id'] . ',';
+        }
+        $user->line_managers = $line_managers;
+        $user->save();
+        return redirect(action('UsersController@getEdit', ['id' => $request->user_id]).'#tab_4-4');
+    }
+
+
+    public function postAddFamily(Request $request)
+    {
+        $this->validate($request, ['name' => 'required', 'user_id' => 'required', 'relation' => 'required', 'date_of_birth' => 'required']);
+        $user = User::findOrFail($request->user_id);
+        $f = new UserFamily();
+        $f->name = $request->name;
+        $f->relation = $request->relation;
+        $f->date_of_birth = $request->date_of_birth;
+        $f->visa_expiry_date = $request->visa_expiry_date;
+        $user->familyMembers()->save($f);
+        return redirect()->action('UsersController@getList');
+    }
+
+    public function postEditFamily(Request $request)
+    {
+        $this->validate($request, ['name' => 'required', 'family_id' => 'required', 'relation' => 'required', 'date_of_birth' => 'required']);
+        $f = UserFamily::findOrFail($request->family_id);
+        $f->name = $request->name;
+        $f->relation = $request->relation;
+        $f->date_of_birth = $request->date_of_birth;
+        $f->visa_expiry_date = $request->visa_expiry_date;
+        $f->save();
+        return redirect()->action('UsersController@getList');
+    }
+
+    public function postRemoveFamily(Request $request)
+    {
+        $this->validate($request, ['family_id' => 'required']);
+        UserFamily::destroy($request->family_id);
+        return redirect()->action('UsersController@getList');
+    }
+
+    /**
+     * @param Request $request
+     * @return \Illuminate\Http\RedirectResponse
+     * @throws \Exception
+     */
+    public function postChangeActiveStatus(Request $request)
+    {
+//        dd($request->all());
+        $this->validate($request, ['user_id' => 'required', 'status' => 'required']);
+
+        /** @var User $user */
+        $user = User::withTrashed()->find($request->user_id);
+//        dd($user);
+        if ($user)
+            if ($request->status == 'true')
+                $user->delete();
+            elseif ($request->status == 'false') {
+                $user->restore();
+            }
+        return redirect()->action('UsersController@getList');
+    }
+
+    public function postCreateUser(Request $request)
+    {
+       // dd($request->all());
+        $this->validate($request, [
+            'name' => 'required',
+            'employee_id' => 'required',
+            'email' => 'required',
+            'gender' => 'required',
+            'religion' => 'required',
+            'department_id' => 'required',
+            'project' => 'required',
+        ]);
+        $user = new User();
+        //Employee information
+        $user->name = $request->name;
+        $user->employee_id = $request->employee_id;
+        $user->email = $request->email;
+        $user->company_phone = $request->company_phone;
+        $user->company_po_box = $request->company_po_box;
+
+
+        //Personal information
+        $user->gender = $request->gender;
+        $user->company_email = $request->personal_email;
+        $user->religion = $request->religion;
+        $user->current_address = $request->current_address;
+        $user->home_country_address = $request->home_country_address;
+        $user->original_phone = $request->original_phone;
+        $user->original_po_box = $request->original_po_box;
+        $user->nationality = $request->nationality;
+        $user->marital_status = $request->marital_status;
+        $user->visa_expiry_date = $request->visa_expiry_date;
+        $user->medical_insurance_expiry_date = $request->medical_insurance_expiry_date;
+
+
+        //Job information
+        $user->department_id = $request->department_id;
+        $user->group_id = $request->group_id;
+        $user->title = $request->title;
+        $user->join_date = Carbon::parse($request->join_date);
+        $user->location_id = $request->project;
+
+
+        //Handling Routine
+        $lines = [];
+        if ($request->has('handling_routine'))
+            foreach ($request->handling_routine as $routine) {
+                $lines = array_merge($lines, [$routine['user_id']]);
+            }
+        $user->line_managers = implode(',', $lines);
+
+
+        // Set the User Password
+        $user->password = bcrypt("123456");
+        $user->save();
+
+
+        // Sets the Leave Balance
+        if ($request->has('leave_balances')) {
+            foreach($request->leave_balances as $leave_id => $leave_balance){
+                $leave = Leave::find($leave_id);
+                if(!$leave)
+                    continue;
+                $balance = new UserLeavesBalance();
+                $balance->leave_id = $leave_id;
+                $balance->amount = intval($leave_balance);
+                $balance->user_id = $user->id;
+                $balance->save();
+            }
+        }
+
+        // Sets the Compensation and Benefits
+        if($request->has('compensations'))
+            foreach($request->compensations as $compensation_id => $compensation_balance){
+                $compensation = Compensation::find($compensation_id);
+                if(!$compensation)
+                    continue;
+                $balance = new UserCompensation();
+                $balance->compensation_id = $compensation_id;
+                $balance->current_value = intval($compensation_balance);
+                $balance->user_id = $user->id;
+                $balance->save();
+            }
+
+        //Adds Custom Policies if applicable
+        if ($request->has('request_type')) {
+            foreach ($request->request_type as $rt) {
+                $current_rt = Policy::find($rt['current_rt_id']);
+                if (!$current_rt)
+                    continue;
+                $specifics = new PolicySpecifics();
+                $specifics->sla = $rt['sla'];
+                $specifics->days = $rt['days'];
+                $specifics->days_type = $rt['days_type'];
+                $specifics->deductible = $rt['deductible'];
+                $specifics->after_join_date = $rt['after_join_date'];
+                $specifics->save();
+                \DB::table('user_policies')->insert(
+                    [
+                        'user_id' => $user->id,
+                        'policy_id' => $current_rt->id,
+                        'policy_specifics_id' => $specifics->id,
+                        'created_at' => Carbon::now()->toDateTimeString(),
+                        'updated_at' => Carbon::now()->toDateTimeString()
+                    ]
+                );
+            }
+        }
+        return redirect()->action('UsersController@getList');
+    }
+}

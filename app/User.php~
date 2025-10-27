@@ -1,0 +1,863 @@
+<?php
+/**
+ * Copyright (c) 2016.
+ * This file is part of Islam Al-Rayan work, NgageU Company.
+ * Don't forget you need to run the following SQL to set the privileges correctly.
+ * INSERT INTO `hrflo`.`roles` (`id`, `name`) VALUES (NULL, 'Employee'), (NULL, 'HRAdmin'), (NULL, 'CompanyAdmin'), (NULL, 'SuperAdmin');
+ */
+
+namespace App;
+
+use Carbon\Carbon;
+use App\Company;
+use Illuminate\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Auth\Passwords\CanResetPassword;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Foundation\Auth\Access\Authorizable;
+use Illuminate\Contracts\Auth\Authenticatable as AuthenticatableContract;
+use Illuminate\Contracts\Auth\Access\Authorizable as AuthorizableContract;
+use Illuminate\Contracts\Auth\CanResetPassword as CanResetPasswordContract;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Str;
+use Psy\Test\CodeCleaner\CallTimePassByReferencePassTest;
+use Symfony\Component\CssSelector\Tests\Node\SelectorNodeTest;
+
+class User extends Model implements AuthenticatableContract,
+    AuthorizableContract,
+    CanResetPasswordContract
+{
+    use Authenticatable, Authorizable, CanResetPassword, SoftDeletes;
+
+    /**
+     * The database table used by the model.
+     *
+     * @var string
+     */
+    protected $table = 'users';
+    /**
+     * The attributes excluded from the model's JSON form.
+     *
+     * @var array
+     */
+    protected $hidden = ['password', 'remember_token'];
+    /**
+     * The date attributes
+     * @var array
+     */
+    protected $dates = ['join_date', 'last_login'];
+
+    public static function checkHaveEnoughBalance($userId, Carbon $start_date, Carbon $end_date, $policyId)
+    {
+        //get the policy specifics
+        $specifics = Policy::determineSpecifics($userId, $policyId);
+        //Calender
+        if (!$specifics)
+            return null;
+        if ($specifics->type == 'calender') {
+            $days = $start_date->diffInDays($end_date);
+            if ($specifics->deductible)
+                return User::getLeaveBalance($userId, $specifics->leave_id) - 1 > $days;
+            return User::getAnnualLeaveBalance($userId) - 1 > $days;
+        }
+        //Working
+        $working_days = \DB::table('users as u')
+            ->where('u.id', '=', $userId)
+            ->join('locations as l', 'l.id', '=', 'u.location_id')
+            ->first([
+                'l.working_days'
+            ]);
+        $available_days = explode(',', $working_days->working_days);
+        $days = $start_date->diffInDaysFiltered(
+            function (Carbon $date) use ($available_days) {
+                return !in_array($date->format('l'), $available_days);
+            },
+            $end_date
+        );
+        if (!$specifics->deductible)
+            return User::getLeaveBalance($userId, $specifics->leave_id) - 1 > $days;
+        return User::getAnnualLeaveBalance($userId) - 1 > $days;
+    }
+
+    public static function getLeaveBalance($userId, $leaveId)
+    {
+        $balance = \DB::table('user_leaves_balance')
+            ->where('user_id', '=', $userId)
+            ->where('leave_id', '=', $leaveId)
+            ->first([
+                'amount as value'
+            ]);
+        if (!$balance) {
+            \DB::table('user_leaves_balance')
+                ->insert(['user_id' => $userId, 'leave_id' => $leaveId, 'amount' => 0]);
+            $balance = 0;
+        } else {
+            $balance = $balance->value;
+        }
+
+        return $balance;
+    }
+
+    public static function getAnnualLeaveBalance($userId)
+    {
+        return \DB::table('user_annual_leave')
+            ->where('user_id', '=', $userId)
+            ->first(['balance as value'])->value;
+    }
+
+    public static function getFamily($userId)
+    {
+        $familyMembers = \DB::table('user_family as f')
+            ->select([
+                'f.id as id',
+                'f.name as name',
+                'f.relation as relation',
+                'f.date_of_birth as date_of_birth',
+                'f.visa_expiry_date as visa_expiry_date'
+            ])->where('f.user_id', '=', $userId)
+            ->get();
+        $output = [];
+        foreach ($familyMembers as $family) {
+            $temporary_family = new \stdClass();
+            $temporary_family->id = $family->id;
+            $temporary_family->name = $family->name;
+            $temporary_family->relation = $family->relation;
+            $temporary_family->date_of_birth = Carbon::parse($family->date_of_birth)->format('Y-m-d');
+            $temporary_family->visa_expiry_date = Carbon::parse($family->visa_expiry_date)->format('Y-m-d');
+            $output[] = $temporary_family;
+        }
+        return $output;
+    }
+
+    /**
+     * @param $email
+     * @param $password
+     *
+     * @return bool|string
+     */
+    public static function verifyPassword($email, $password)
+    {
+        $validateToken = \Auth::attempt(['company_email' => $email, 'password' => $password], false, false);
+        if (!$validateToken) {
+            return 'WRONGCREDENTIALS';
+        }
+        $userData = \DB::selectOne("SELECT company_id, id FROM users WHERE company_email=?", [$email]);
+        //Checking if the company is active
+        if (!Company::find($userData->company_id))
+            return 'INACTIVECOMPANY';
+
+        $token = sha1($userData->id . Str::random(20));
+        \DB::update("UPDATE users SET token=? WHERE id=?", [$token, $userData->id]);
+        return $token;
+    }
+
+    public static function changePassword($userId, $newPassword, $oldPassword)
+    {
+        /** @var User $user */
+        $user = User::find($userId);
+        if (!\Hash::check($oldPassword, $user->password))
+            return false;
+        $user->password = bcrypt($newPassword);
+        $user->save();
+        return true;
+    }
+
+    public static function resetPasswordByEmail($email)
+    {
+        $user = User::whereCompanyEmail($email)->first();
+        if (empty($user->id)) {
+            return false;
+        }
+        $newPassword = rand(100000, 999999);
+        $user->password = bcrypt($newPassword);
+        $user->save();
+        $data = ['name' => $user->name, 'email' => $user->company_email, 'subject' => 'Password Reset Complete', 'password' => $newPassword];
+        Util::sendMail('passwordReset', $data);
+        return true;
+    }
+
+    public static function getCompensationsForEditing($userId)
+    {
+        return \DB::table('user_compensations as uc')
+            ->select([
+                'uc.current_value as value',
+                'c.name as name',
+                'c.id as id'
+            ])
+            ->where('user_id', '=', $userId)
+            ->join('compensations as c', 'c.id', '=', 'uc.compensation_id')
+            ->get();
+    }
+
+    public static function getLeavesBalanceForEditing($companyId, $userId)
+    {
+        $balance = \DB::table('leaves as l')
+            ->select([
+                'l.id as id',
+                'p.name as name',
+                \DB::raw('case when ulb.amount is null then 0 else ulb.amount end as value')
+            ])
+            ->where('l.company_id', '=', $companyId)
+            ->where('ulb.user_id', '=', $userId)
+            ->where('ps.target_type', '=', 'policy')
+            ->join('policy_specifics as ps', 'ps.leave_id', '=', 'l.id')
+            ->join('policies as p', 'p.id', '=', 'ps.policy_id')
+            ->leftjoin('user_leaves_balance as ulb', 'ulb.leave_id', '=', 'l.id')
+            ->get();
+
+        $annual =
+            \DB::table('user_annual_leave as ual')
+                ->select([
+                    'ual.balance as value'
+                ])
+                ->where('user_id', '=', $userId)
+                ->first();
+        if (!$annual) {
+            \DB::insert('INSERT INTO user_annual_leave(user_id, balance) VALUE(?,?)', [$userId, 0]);
+            $annual =
+                \DB::table('user_annual_leave as ual')
+                    ->select([
+                        'ual.balance as value'
+                    ])
+                    ->where('user_id', '=', $userId)
+                    ->first();
+        }
+        $annual->name = 'Annual Leave';
+        $annual->id = 'annual';
+        array_unshift($balance, $annual);
+        return $balance;
+    }
+
+    public static function getUserDetails($userId)
+    {
+        $user = User::getProfile($userId);
+
+        $temporary_user = new \stdClass();
+        $employeeDetails = ['Name' => $user->name, 'Employee Id' => $user->employee_id, 'Company Email' => $user->company_email, 'Company Phone' => $user->company_phone, 'Company PO Box' => $user->company_po_box];
+        $temporary_user->employeeDetails = [];
+        $temporary_user->personalDetails = [];
+        foreach ($employeeDetails as $name => $value) {
+            $tempObj = new \stdClass;
+            $tempObj->name = $name;
+            $tempObj->value = $value;
+            array_push($temporary_user->employeeDetails, $tempObj);
+        }
+
+        $personalDetails = ['Gender' => $user->gender, 'Email' => $user->email, 'Religion' => $user->religion, 'Current Address' => $user->current_address,
+            'Company Phone' => $user->company_phone, 'Home Country Address' => $user->home_country_address, 'Home Country Contact Number' => $user->home_country_contact_number,
+            'Original PO Box' => $user->original_po_box, 'Nationality' => $user->nationality, 'Marital Status' => $user->marital_status, 'Visa Expiry Date' => $user->visa_expiry_date,
+            'Medical Insurance Expiry Date' => $user->medical_insurance_expiry_date,
+            //'line_managers'=>$user->line_managers
+        ];
+
+        foreach ($personalDetails as $name => $value) {
+            $tempObj = new \stdClass;
+            $tempObj->name = $name;
+            $tempObj->value = $value;
+            array_push($temporary_user->personalDetails, $tempObj);
+        }
+
+        $temporary_user->leaveBalances = User::getLeavesBalanceAPI($user->company_id, $userId);
+        $temporary_user->compensations = User::getCompensationsBalance($userId);
+        return $temporary_user;
+
+    }
+
+    public static function getProfile($userId)
+    {
+        $user = \DB::table('users as u')
+            ->where('u.id', '=', $userId)
+            ->leftJoin('groups as g', 'g.id', '=', 'u.group_id')
+            ->leftJoin('departments as d', 'd.id', '=', 'u.department_id')
+            ->leftJoin('locations as l', 'l.id', '=', 'u.location_id')
+            ->leftJoin('religions as r', 'r.id', '=', 'u.religion_id')
+            ->first([
+                'u.name',
+                'u.employee_id',
+                'u.company_email',
+                'u.company_phone',
+                'u.company_po_box',
+                'u.gender',
+                'u.email',
+                'r.name as religion',
+                'u.title',
+                'u.current_address',
+                'u.home_country_address',
+                'u.home_country_contact_number',
+                'u.original_po_box',
+                'u.nationality',
+                'u.marital_status',
+                'u.visa_expiry_date',
+                'u.medical_insurance_expiry_date',
+                \DB::raw('case when u.group_id is null then "Not Assigned" else g.name end as `group`'),
+                \DB::raw('case when u.department_id is null then "Not Assigned" else d.name end as department'),
+                \DB::raw('case when u.location_id is null then "Not Assigned" else l.name end as location'),
+                'u.join_date',
+                'u.line_managers',
+                'u.company_id'
+            ]);
+        $user->managers =
+            \DB::table('users')
+                ->whereIn(\DB::raw('LOWER(employee_id)'),
+                    array_map(
+                        function ($item) {
+                            return strtolower($item);
+                        },
+                        explode(',', $user->line_managers)))
+                ->where('company_id', '=', $user->company_id)
+                ->orderByRaw('field(employee_id,' . implode(
+                        ',',
+                        array_map(
+                            function ($item) {
+                                return '"' . $item . '"';
+                            },
+                            explode(',', $user->line_managers)
+                        )
+                    ) . ')'
+                )
+                ->get([
+                    'name',
+                    'employee_id'
+                ]);
+        $user->leaves_balance = User::getLeavesBalance($user->company_id, $userId);
+        $user->compensations = User::getCompensationsBalance($userId);
+        $user->currency = Compensation::getCompanyCurrency($user->company_id);
+        return $user;
+    }
+
+    public static function getLeavesBalance($companyId, $userId)
+    {
+        $result = [];
+        $annual_leave = \DB::table('user_annual_leave')
+            ->where('user_id', '=', $userId)
+            ->first(['balance as value']);
+        $annual_leave->name = 'Annual Leave';
+        $result[] = $annual_leave;
+        $result = array_merge($result, \DB::table('leaves as l')
+            ->where('l.company_id', '=', $companyId)
+            ->where('ps.target_type', '=', 'policy')
+            ->where('ulb.user_id', '=', $userId)
+            ->join('policy_specifics as ps', 'ps.leave_id', '=', 'l.id')
+            ->join('policies as p', 'p.id', '=', 'ps.policy_id')
+            ->join('user_leaves_balance as ulb', 'ulb.leave_id', '=', 'l.id')
+            ->get([
+                'p.name as name',
+                'ulb.amount as value'
+            ]));
+        return is_array($result) ? $result : [];
+    }
+
+    public static function getCompensationsBalance($userId)
+    {
+        return \DB::table('user_compensations as uc')
+            ->select([
+                'uc.current_value as value',
+                'c.name as name',
+            ])
+            ->where('user_id', '=', $userId)
+            ->join('compensations as c', 'c.id', '=', 'uc.compensation_id')
+            ->get();
+    }
+
+    public static function getLeavesBalanceAPI($companyId, $userId)
+    {
+        $available = User::getAvailableLeavePolicies($userId);
+        $ids = [];
+        foreach($available as $p){
+            $ids[] = $p->policy_id;
+        }
+        $result = \DB::table('leaves as l')
+            ->where('l.company_id', '=', $companyId)
+            ->where('ps.target_type', '=', 'policy')
+            ->where('ulb.user_id', '=', $userId)
+            ->whereIn('ps.policy_id',$ids)
+            ->join('policy_specifics as ps', 'ps.leave_id', '=', 'l.id')
+            ->join('policies as p', 'p.id', '=', 'ps.policy_id')
+            ->leftJoin('user_leaves_balance as ulb', 'ulb.leave_id', '=', 'l.id')
+            ->get([
+                'p.id',
+                'p.name as name',
+                'ulb.amount as value'
+            ]);
+        $annual_leave = \DB::selectOne("SELECT balance AS value, 'Annual Leave' AS name FROM user_annual_leave where user_id=$userId");
+
+        array_unshift($result, $annual_leave);
+        return is_array($result) ? $result : [];
+    }
+
+    /**
+     * @return array
+     */
+    public
+    static function getAvailableLeavePolicies($userId)
+    {
+        return User::getUserPolicies($userId)->leave;
+    }
+
+    public
+    static function getUserPolicies($userId)
+    {
+        $user = \DB::table('users')
+            ->where('id', '=', $userId)
+            ->first([
+                'id',
+                'group_id',
+                'department_id',
+                'join_date',
+                'religion_id',
+                'gender'
+            ]);
+
+        $policies = new \stdClass;
+        $policies->hr = [];
+        $policies->leave = [];
+        if ($user->department_id)
+            foreach (Policy::getPolicySpecificsFor('department', $user->department_id) as $policy) {
+                if ($policy->type == 'hr') {
+                    $policies->hr[$policy->policy_id] = $policy;
+                    continue;
+                }
+                $policies->leave[$policy->policy_id] = $policy;
+            }
+        if ($user->group_id != null)
+            foreach (Policy::getPolicySpecificsFor('group', $user->group_id) as $policy) {
+                if ($policy->type == 'hr')
+                    $policies->hr[$policy->policy_id] = $policy;
+                else
+                    $policies->leave[$policy->policy_id] = $policy;
+            }
+
+        foreach (Policy::getPolicySpecificsFor('user', $user->id) as $policy)
+            if ($policy->type == 'hr')
+                $policies->hr[$policy->policy_id] = $policy;
+            else
+                $policies->leave[$policy->policy_id] = $policy;
+        $user_join_date = Carbon::parse($user->join_date);
+        $user_religion = $user->religion_id;
+        $user_gender = $user->gender;
+        //Checking if the religion matches and the join_date and the gender constraints matches
+        $policies->hr = array_values(array_filter($policies->hr, function ($item) use ($user_religion, $user_gender, $user_join_date) {
+            if (($user_gender != $item->applicants) && ($item->applicants != 'all'))
+                return false;
+            $item->religions = Policy::getPolicyReligionsIds($item->policy_id);
+            return in_array($user_religion, $item->religions) && $user_join_date->diff(Carbon::now())->m >= $item->available_after;
+        }));
+
+        $policies->leave = array_values(array_filter($policies->leave, function ($item) use ($user_religion, $user_gender, $user_join_date) {
+            if (($user_gender != $item->applicants) && ($item->applicants != 'all'))
+                return false;
+            $item->religions = Policy::getPolicyReligionsIds($item->policy_id);
+            return in_array($user_religion, $item->religions) && $user_join_date->diff(Carbon::now())->m >= $item->available_after;
+        }));
+
+        return $policies;
+    }
+
+    /**
+     * @param $requestId
+     * @param $companyId
+     * @param $userManagers
+     * @param $policyAuthority
+     * @return \stdClass
+     */
+    public static function getNextManager($requestId, $companyId, $userManagers, $policyAuthority)
+    {
+        //get number of// applied actions
+        $nonHRStages = \DB::selectOne("SELECT count(current_user_id) AS stage FROM requests_approval_cycle WHERE request_id=?",
+            [$requestId])->stage;
+
+        $policyStage = \DB::selectOne("SELECT count(id) AS stage FROM requests_approval_cycle WHERE request_id=?",
+            [$requestId])->stage;
+
+        $userStage = $policyStage == $nonHRStages ? $policyStage : $policyStage - 1;
+
+        //Converts the manager_ids and managers_policies to strings and removes any empty value
+        $policyAuthority = array_diff(explode(',', $policyAuthority), ['', null]);
+        $userManagers = array_diff(explode(',', $userManagers), ['', null]);
+        $nextManager = new \stdClass();
+
+        //Check which stage the request is in
+        if (array_key_exists($policyStage, $policyAuthority)) {
+            //Ensure the queue integrity
+            if (!in_array($policyAuthority[$policyStage], ['hr_review', 'hr_approve', 'review', 'approve']))
+                return null;
+
+            if (array_key_exists($userStage, $userManagers)) {
+                if (in_array($policyAuthority[$policyStage], ['hr_review', 'hr_accept'])) {
+                    $nextManager->id = null;
+                    $nextManager->policy = str_replace('hr_', '', $policyAuthority[$policyStage]);
+                    return $nextManager;
+                }
+                $user = \DB::table('users')
+                    ->where('employee_id', '=', $userManagers[$userStage])
+                    ->where('company_id', '=', $companyId)
+                    ->first([
+                        'id'
+                    ]);
+                $nextManager->id = $user->id;
+                $nextManager->policy = str_replace('hr_', '', $policyAuthority[$policyStage]);
+                return $nextManager;
+            } else {
+                //No managers, then send to hr
+                $nextManager->id = null;
+                $nextManager->policy = str_replace('hr_', '', $policyAuthority[$policyStage]);
+                return $nextManager;
+            }
+        }
+        return null;
+
+//        //Next we get the previous managers authority [review/ approve/ hr*]
+//        //And we get the current managers authority [review/ approve/ hr*]
+//        //depending on the count of the request approval cycle count
+//        $previousPolicyAuthority = array_slice($policyAuthority, 0, $actionsCount->actions_count);
+//        $currentPolicyAuthority = array_slice($policyAuthority, $actionsCount->actions_count);
+//        //Count how many HR Administrators action this policy should have
+//        $managersActions = count(array_diff($previousPolicyAuthority, ['hr_review', 'hr_approve']));
+//        //Get the current user managers - the count of manager actions
+//        $currentUserManagers = array_slice($userManagers, $managersActions);
+//        //Check to see if there's no more managers
+//        if (count($currentPolicyAuthority) == 0)
+//            return new \stdClass();
+//        //Initialize the next manager
+//        $nextManager = new \stdClass();
+//        //Check to see if the next authority is hr_review or hr_approve
+//        if (in_array($currentPolicyAuthority[0], ['hr_review', 'hr_approve'])) {
+//            $nextManager->id = null;
+//            $nextManager->policy = str_replace('hr_', '', $currentPolicyAuthority[0]);
+//            return $nextManager;
+//        }
+//
+//        if (count($currentUserManagers) == 0)
+//            return new \stdClass();
+//
+//
+//        $nextManager->id = $user->id;
+//        $nextManager->policy = $currentPolicyAuthority[0];
+//        return $nextManager;
+    }
+
+    /**
+     * @return array
+     */
+    public
+    static function getAvailableHRPolicies($userId)
+    {
+        return User::getUserPolicies($userId)->hr;
+    }
+
+    /**
+     * @param $policyId
+     * @param $userId
+     * @param $companyId
+     * @return bool|\stdClass
+     */
+    public
+    static function validateUserPolicy($policyId, $userId, $companyId)
+    {
+        if (!User::hasPolicy($userId, $policyId)) {
+            return false;
+        }
+        $specifics = Policy::determineSpecifics($userId, $policyId);
+        $requestData = new \stdClass;
+        $userSide = \DB::table('users as u')
+            ->select(['u.line_managers as managers_ids'])
+            ->where('u.id', '=', $userId)
+            ->first();
+        if (empty ($userSide->managers_ids)) {
+            return false;
+        }
+
+        $policySide = \DB::table('policy_specifics as ps')
+            ->select(['ps.line_managers as authority'])
+            ->where('ps.id', '=', $specifics->id)
+            ->first();
+        if (empty($policySide->authority)) {
+            return false;
+        }
+        // Now we validate a couple of things
+        // 1 this is a new policy creation so we check if the lines are matched and the first role is not HR
+        $first_authority = explode(',', $policySide->authority)['0'];
+        $first_id = explode(',', $userSide->managers_ids)['0'];
+        if (in_array($first_authority, ['hr_review', 'hr_approve'])) {
+            $first_id = null;
+            $first_authority = str_replace('hr_', '', $first_authority);
+        }
+        if ($first_id != null) {
+            $managerId = \DB::table('users')
+                ->where('employee_id', '=', $first_id)
+                ->where('company_id', '=', $companyId)
+                ->first(['id'])->id;
+            if ($managerId == null)
+                return false;
+            else
+                $first_id = $managerId;
+        }
+        $requestData->lineManagerId = $first_id;
+        $requestData->allowedPolicy = $first_authority;
+        return $requestData;
+    }
+
+    public
+    static function hasPolicy($userId, $policyId)
+    {
+        $user = \DB::table('users')
+            ->where('id', '=', $userId)
+            ->first([
+                'id',
+                'group_id',
+                'department_id',
+                'religion_id',
+                'join_date'
+            ]);
+        $policySpecifics = \DB::table('policy_specifics as ps')
+            ->where('ps.policy_id', '=', $policyId)
+            ->join('policies_religions as pr', 'pr.policy_id', '=', 'ps.policy_id')
+            ->join('religions as r', 'r.id', '=', 'pr.religion_id')
+            ->get([
+                'ps.target_id',
+                'ps.target_type',
+                'ps.available_after',
+                'r.id as religion_id'
+            ]);
+        $user_join_date = Carbon::parse($user->join_date)->diff(Carbon::now())->m;
+        $hasPolicy = false;
+        foreach ($policySpecifics as $specifics) {
+            if ($hasPolicy)
+                break;
+            switch ($specifics->target_type) {
+                case "group":
+                    $hasPolicy = ($specifics->target_id == $user->group_id)
+                        && $user->religion_id == $specifics->religion_id
+                        && $user_join_date >= $specifics->available_after;
+                    break;
+                case "department":
+                    $hasPolicy = $specifics->target_id == $user->department_id
+                        && $user->religion_id == $specifics->religion_id
+                        && $user_join_date >= $specifics->available_after;
+                    break;
+                case "user":
+                    $hasPolicy = $specifics->target_id == $user->id
+                        && $user->religion_id == $specifics->religion_id
+                        && $user_join_date >= $specifics->available_after;
+                    break;
+            }
+        }
+        return $hasPolicy;
+    }
+
+    public
+    static function getUserRole($userId)
+    {
+        return \DB::table('users as u')
+            ->where('u.id', '=', $userId)
+            ->join('roles as r', 'r.id', '=', 'u.role_id')
+            ->first([
+                'r.name',
+                'r.id'
+            ]);
+    }
+
+    public
+    static function getCompanyName($token)
+    {
+        return \DB::table('users as u')
+            ->where('token', '=', $token)
+            ->join('companies as c', 'c.id', '=', 'u.company_id')
+            ->first(['c.name'])->name;
+    }
+
+    public
+    static function getCompanyId($userId)
+    {
+        return \DB::selectOne("SELECT company_id FROM users WHERE id=?", [$userId])->company_id;
+    }
+
+    public
+    static function updateLeavesBalance($userId, $annual, array $leavesBalance = null)
+    {
+        (!\DB::selectOne("SELECT balance FROM user_annual_leave WHERE user_id=?", [$userId])) ?
+            \DB::insert("INSERT INTO user_annual_leave(user_id, balance)  VALUES (?,?)", [$userId, $annual]) :
+            \DB::update("UPDATE user_annual_leave SET  balance=? WHERE user_id=?", [$annual, $userId]);
+
+        if ($leavesBalance && is_array($leavesBalance)) {
+            //Delete all existing leave balances for the user
+            \DB::delete("DELETE FROM user_leaves_balance WHERE user_id=?", [$userId]);
+            //Get all new leaves balance
+            $leaves = [];
+            foreach ($leavesBalance as $key => $value)
+                $leaves[] = ['user_id' => $userId, 'amount' => $value, 'leave_id' => $key];
+            \DB::table('user_leaves_balance')
+                ->insert($leaves);
+        }
+    }
+
+    public
+    static function belongsToCompany($userId, $companyId)
+    {
+        return \DB::selectOne("SELECT id FROM users WHERE company_id=? AND id=?", [$companyId, $userId])
+        != null ? true : false;
+    }
+
+    public
+    static function integrityCheck($userId, $companyId, $employeeId = null, $companyEmail = null)
+    {
+        $errors = [];
+        //Grab the current user information
+        $user = \DB::selectOne("SELECT company_id, employee_id, company_email FROM users WHERE id=? AND company_id=?", [$userId, $companyId]);
+        if (!$user) {
+            $errors[] = "Invalid Operation";
+            //Exit the function here
+            return $errors;
+        }
+        if ($employeeId)
+            //Check to see if the employee_id changed
+            if ($user->employee_id != $employeeId)
+                //Check to see if the new employee_id is duplicated in the company
+                if (\DB::selectOne("SELECT id FROM users WHERE employee_id=? AND company_id=?", [$employeeId, $companyId]) != null)
+                    $errors[] = "The Employee ID is already used";
+        if ($companyEmail)
+            //Check to see if the company_email changed
+            if ($user->company_email != $companyEmail)
+                //Check to see if the new company_email is duplicated in the Ncompany
+                if (\DB::selectOne("SELECT id FROM users WHERE company_email=? AND company_id=?", [$companyEmail, $companyId]) != null)
+                    $errors[] = "The Company Email is already used";
+        //User is valid and we can proceed
+        return count($errors) > 0 ? $errors : true;
+    }
+
+    public
+    static function createIntegrityCheck($companyId, $employeeId, $companyEmail)
+    {
+        $errors = [];
+        //Check to see if the new employee_id is duplicated in the company
+        if (\DB::selectOne("SELECT id FROM users WHERE employee_id=? AND company_id=?", [$employeeId, $companyId]) != null)
+            $errors[] = "The Employee ID is already used";
+        //Check to see if the new company_email is duplicated in the company
+        if (\DB::selectOne("SELECT id FROM users WHERE company_email=? AND company_id=?", [$companyEmail, $companyId]) != null)
+            $errors[] = "The Company Email is already used";
+        return count($errors) > 0 ? $errors : true;
+    }
+
+    public
+    static function getPushInformation($userId)
+    {
+        $result = \DB::selectOne("SELECT id,device_id,device_type,push_token FROM users WHERE id=? AND deleted_at IS NULL", [$userId]);
+        if (isset($result->push_token) && isset($result->device_type))
+            return ['id' => $result->id, 'type' => $result->device_type, 'token' => $result->push_token];
+        return null;
+    }
+
+    public
+    static function getUsersPushInformation($companyId)
+    {
+        $result = \DB::select("SELECT id,device_id,device_type,push_token FROM users WHERE company_id=? AND deleted_at IS NULL AND push_token IS NOT NULL", [$companyId]);
+        $pushInformation = [];
+        foreach ($result as $info) {
+            $pushInformation[$info->id] = ['id' => $info->id, 'type' => $info->device_type, 'token' => $info->push_token];
+        }
+        return $pushInformation;
+    }
+
+    public
+    static function getUsersPushInformationFiltered($companyId, array $userIds)
+    {
+        $result = \DB::table('users')->where('company_id', '=', $companyId)
+            ->whereNull('deleted_at')->whereNotNull('push_token')->whereIn('id', $userIds)
+            ->get(['id', 'device_id', 'device_type', 'push_token']);
+        $pushInformation = [];
+        foreach ($result as $info) {
+            $pushInformation[$info->id] = ['id' => $info->id, 'type' => $info->device_type, 'token' => $info->push_token];
+        }
+        return $pushInformation;
+    }
+
+    public
+    static function getUserIdByCompanyEmail($companyEmail)
+    {
+        $result = \DB::selectOne("SELECT id FROM users WHERE company_email=?", [$companyEmail]);
+        return $result ? $result->id : $result;
+    }
+
+    public
+    static function updatePushInformation($token, $deviceId, $deviceType, $pushToken)
+    {
+        \DB::update("UPDATE users SET device_id=?, device_type=?,push_token=? WHERE token=?", [$deviceId, $deviceType, $pushToken, $token]);
+    }
+
+    public
+    static function changeRole($userId, $roleId)
+    {
+        \DB::update("UPDATE users SET role_id=? WHERE id=?", [$roleId, $userId]);
+    }
+
+    public
+    function compensations()
+    {
+        return $this->belongsToMany('App\Compensation', 'user_compensations', 'user_id', 'compensation_id')->withPivot('current_value');
+    }
+
+    public
+    function getAllAnnouncements()
+    {
+        return array_merge($this->getAnnouncements('all'), $this->getAnnouncements('user'), $this->getAnnouncements('department'), $this->getAnnouncements('group'));
+    }
+
+    public
+    function getAnnouncements($type)
+    {
+        $target = $type;
+        $targetId = null;
+        switch ($type) {
+            case    "department":
+                $targetId = '"' . $this->department_id . '"';
+                break;
+            case    "group":
+                $targetId = '"' . $this->group_id . '"';
+                break;
+            case    "user":
+                $targetId = '"' . $this->id . '"';
+                break;
+        }
+        $announcements = [];
+        if ($type != 'all') {
+            $announcements = \DB::select("SELECT title,details, attachment, date_from FROM announcements
+            WHERE target = ? AND LOCATE(?,target_id) AND topic=?
+            AND date_from <=CURRENT_DATE() AND date_to >=CURRENT_DATE() AND created_at >=?
+            AND company_id = ?
+            ORDER BY date_from DESC",
+                [$target, $targetId, 'announcement', $this->join_date->toDateString(), \Auth::user()->company_id]);
+
+        } else {
+            $announcements = \DB::select("SELECT title,details, attachment, date_from FROM announcements
+            WHERE target = 'all' AND topic='announcement'
+            AND date_from <= CURRENT_DATE() AND date_to >=CURRENT_DATE() AND created_at >=?
+            AND announcements.company_id=?
+            ORDER BY date_from DESC",
+                [$this->join_date->toDateString(), \Auth::user()->company_id]);
+
+        }
+        if (!empty($announcements)) {
+            foreach ($announcements as $announcement) {
+                if (
+                    $announcement->attachment == null
+                    || $announcement->attachment == ''
+                    || !\File::exists(public_path($announcement->attachment))
+                )
+                    $announcement->attachment = null;
+            }
+        }
+        return $announcements;
+    }
+
+    public
+    function role()
+    {
+        return $this->belongsTo('App\Role', 'role_id');
+    }
+
+    public
+    function getRole()
+    {
+        return $this->role->name;
+    }
+}

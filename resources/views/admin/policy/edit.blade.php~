@@ -1,0 +1,387 @@
+@extends('layout')
+
+@section('extra_css')
+    <link href="{{ URL::asset('assets/global/css/components.css') }}" id="style_components" rel="stylesheet"
+          type="text/css"/>
+    <link href="{{ URL::asset('assets/global/css/plugins.css') }}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/admin/layout/css/layout.css') }}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/admin/layout/css/custom.css') }}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/global/plugins/select2/select2.css') }}" rel="stylesheet" type="text/css"/>
+
+    <link rel="stylesheet" type="text/css"
+          href="{{ URL::asset('assets/global/plugins/select2/select2-bootstrap.css') }}">
+@endsection
+
+@section('extra_js')
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/jquery-validation/js/jquery.validate.min.js') }}"></script>
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/jquery-validation/js/additional-methods.min.js') }}"></script>
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/bootstrap-wizard/jquery.bootstrap.wizard.min.js') }}"></script>
+    <script type="text/javascript" src="{{ URL::asset('assets/global/plugins/select2/select2.min.js') }}"></script>
+    <!-- END PAGE LEVEL PLUGINS -->
+    <!-- BEGIN PAGE LEVEL SCRIPTS -->
+    <script src="{{ URL::asset('assets/global/scripts/metronic.js') }}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/layout/scripts/layout.js') }}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/layout/scripts/quick-sidebar.js') }}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/pages/scripts/form-wizard-request.js') }}" type="text/javascript"></script>
+    <script type="text/javascript">
+        $('.select2-select-box').select2();
+        function removeHandlingRoutine(id) {
+            $("#handling_routine_" + id).remove();
+        }
+        function AddHandlingRoutine() {
+            var id = parseInt($('#user_sel').val());
+            var _index = $("#handling_routines > li").length;
+            var list_items = $("#handling_routines li");
+            var can_continue = true;
+            list_items.each(function (idx, li) {
+                if (id == $("input[name='handling_routine[" + idx + "][user_id]']").val()) can_continue = false;
+            });
+            if (!can_continue) {
+                alert("This user is already added to the list");
+                return;
+            }
+            $("#handling_routines").append(
+                    '<li class="list-group-item" id="handling_routine_' + _index + '">' +
+                    '<span class="label label-info">Line Manager#:' + _index + '</span>' +
+                    '<span class="label label-primary">' + $("#user_auth option:selected").text() + '</span>' +
+                    '<button role="button" type="button" class="btn pull-right btn-xs btn-danger" onclick="removeHandlingRoutine(' + _index + ')"><i class="fa fa-minus"></i> Remove</button> ' +
+                    '<input type="hidden" name="handling_routine[' + _index + '][user_auth]" value="' + $('#user_auth').val() + '">' +
+                    '</li>'
+            );
+
+        }
+    </script>
+@endsection
+
+@section('decent_scripts')
+    $("#handling_routines").sortable({
+    snap: '.list-group-item',
+    containment: '.contain_routines',
+    update: function(event,ui){
+    $('#handling_routines li').each(function(){
+    $(this).children('span:first-child').html("Line Manager#: " + $(this).index())
+    })
+    }
+    });
+@endsection
+
+@section('content')
+    <div class="portlet light">
+        <div class="portlet-title">
+            <div class="caption">
+                <i class="fa fa-plus"></i> Edit {{ $policy->name }}
+            </div>
+        </div>
+        <div class="portlet-body">
+            <div class="form">
+                <form action="{{ URL::action('PolicyController@postUpdatePolicy') }}" class="form-horizontal"
+                      id="submit_form" method="POST">
+                    {!! csrf_field() !!}
+                    <input type="hidden" name="policy_id" value="{{ $policy->id }}">
+                    <div class="form-body">
+                        <div class="form-group">
+                            <label class="control-label">Policy name
+                                <span class="required" aria-required="true"> * </span>
+                            </label>
+
+                            <div class="input-group">
+                                <span class="input-group-addon"><i class="fa fa-edit"></i></span>
+                                <input required type="text" class="form-control" name="name"
+                                       placeholder="Policy Name" value="{{$policy->name}}">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Information
+                                <span class="required" aria-required="true"> * </span>
+                            </label>
+
+                            <div class="input-group">
+                                <span class="input-group-addon"><i class="fa fa-edit"></i></span>
+                                        <textarea required class="form-control" name="information"
+                                                  placeholder="Information...">{{ $policy->information }}</textarea>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Policy Details
+                                <span class="required" aria-required="true"> * </span>
+                            </label>
+
+                            <div class="input-group">
+                                <span class="input-group-addon"><i class="fa fa-edit"></i></span>
+                                        <textarea required class="form-control" name="policy_information"
+                                                  placeholder="Policy information...">{{$policy->policy_information}}</textarea>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Requires attachments?</label>
+
+                            <div class="btn-group" data-toggle="buttons">
+                                <label
+                                        class="btn btn-primary btn-active">
+                                    <input type="radio"
+                                           name="requires_attachments" value="yes" @if($policy->requires_attachments) checked @endif> Yes
+                                </label>
+                                <label class="btn btn-primary btn-active">
+                                    <input type="radio" name="requires_attachments"
+                                           value="no" @if(!$policy->requires_attachments) checked @endif> No
+                                </label>
+                            </div>
+                        </div>
+                        @if($page['type'] == 'hr')
+                            <input type="hidden" name="request_type" value="{{$page['type']}}">
+                            <div class="form-group">
+                                <label class="control-label">Service Level Agreement</label>
+
+                                <div class="input-group">
+											<span class="input-group-addon">
+											<i class="fa fa-edit"></i>
+											</span>
+                                    <input type="number" class="form-control" name="sla_agreement"
+                                           placeholder="Service level agreement..." value="{{$policy->sla_agreement}}">
+                                </div>
+                            </div>
+                        @elseif($page['type']='leave')
+                            <input type="hidden" name="request_type" value="{{$page['type']}}">
+                            <div class="form-group">
+                                <label class="control-label">Deductible from annual balance?</label>
+
+                                <div class="btn-group" data-toggle="buttons">
+                                    <label
+                                            class="btn btn-primary btn-active">
+                                        <input type="radio"
+                                               name="deductible" value="yes" @if($policy->deductible) checked @endif> Yes
+                                    </label>
+                                    <label class="btn btn-primary btn-active">
+                                        <input type="radio" name="deductible"
+                                               value="no" @if(!$policy->deductible) checked @endif> No
+                                    </label>
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label class="control-label">Allowed Days</label>
+
+                                <div class="input-group">
+                                    <div class="input-group-addon">
+                                        <i class="fa fa-edit"></i>
+                                    </div>
+                                    <input type="number" class="form-control" name="allowed_days"
+                                           placeholder="Allowed days.." value="{{$policy->allowed_days}}">
+                                </div>
+                            </div>
+                            <div class="form-group">
+                                <label class="control-label">Days Type</label>
+
+                                <div class="input-group">
+											<span class="input-group-addon">
+											<i class="fa fa-edit"></i>
+											</span>
+                                    <select class="form-control" name="days_type">
+                                        <option value="calender" @if($policy->days_type == 'calender') selected @endif>Calender</option>
+                                        <option value="working" @if($policy->days_type == 'working') selected @endif>Working</option>
+                                    </select>
+                                </div>
+                            </div>
+                        @endif
+                        <div class="form-group">
+                            <label class="control-label">Gender</label>
+                            <select class="form-control" name="applicants">
+                                <option value="all" @if($policy->applicants == 'all') selected @endif>All</option>
+                                <option value="male" @if($policy->applicants == 'male') selected @endif>Males</option>
+                                <option value="female" @if($policy->applicants == 'female') selected @endif>Females</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Departments</label>
+
+                            <div class="btn-group" data-toggle="buttons">
+                                <label onclick="toggleAllDepartments()" id="all_departments"
+                                       class="btn btn-primary btn-active">
+                                    <input type="radio"
+                                           name="departments" value="all" > All Departments
+                                </label>
+                                <label onclick="toggleAllDepartments()" class="btn btn-primary btn-active">
+                                    <input type="radio" name="departments"
+                                           value="custom"> Custom
+                                </label>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Custom Departments</label>
+                            <select multiple="multiple" class="select2-select-box form-control pull-right"
+                                    name="departments[]" id="departments_select_box" disabled="true">
+                                @foreach(App\Department::all(['id','name']) as $item)
+                                    <option value="{{ $item->id }}">{{ $item->name }}</option>
+                                @endforeach
+                            </select>
+                            <script type="text/javascript">
+                                function toggleAllDepartments() {
+                                    if ($("#all_departments").hasClass('active')) {
+                                        ;
+                                        $('#departments_select_box').prop("disabled", false);
+                                    }
+                                    else {
+                                        $('#departments_select_box').prop("disabled", true);
+                                    }
+                                }
+                            </script>
+
+
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Groups</label>
+
+                            <select multiple="multiple" class="select2-select-box form-control"
+                                    name="groups[]">
+                                @foreach(App\Group::all(['id','name']) as $item)
+                                    <option value="{{ $item->id }}">{{ $item->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Religions</label>
+
+                            <div class="btn-group" data-toggle="buttons">
+                                <label onclick="toggleAllReligions()" id="all_religions"
+                                       class="btn btn-primary btn-active">
+                                    <input type="radio"
+                                           name="religion" value="all"> All Religions
+                                </label>
+                                <label onclick="toggleAllReligions()" class="btn btn-primary btn-active">
+                                    <input type="radio" name="religion"
+                                           value="custom"> Custom
+                                </label>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label class="control-label">Custom Religions</label>
+                            <select multiple="multiple" class="select2-select-box form-control pull-right"
+                                    name="religion[]" id="religions_select_box" disabled="true">
+                                @foreach(App\Religion::all(['id','name']) as $item)
+                                    <option value="{{ $item->id }}">{{ $item->name }}</option>
+                                @endforeach
+                            </select>
+                            <script type="text/javascript">
+                                function toggleAllReligions() {
+                                    if ($("#all_religions").hasClass('active')) {
+                                        $('#religions_select_box').prop("disabled", false);
+                                    }
+                                    else {
+                                        $('#religions_select_box').prop("disabled", true);
+                                    }
+                                }
+                            </script>
+
+
+                        </div>
+                        <h3 class="block">Join Date Requirements</h3>
+
+                        <div class="form-group">
+
+                            <label class="control-lable">
+                                After Join Date
+                            </label>
+                            <script>
+                                //                                            function toggleMonthsCalculations() {
+                                //                                                if ($('#calculations_type_months').is(':checked')) {
+                                //                                                    $('#calculations_months_count').prop('disabled', false);
+                                //                                                    $('#calculations_start_date').prop('disabled', true);
+                                //                                                    $('#calculations_end_date').prop('disabled', true);
+                                //                                                }
+                                //                                            }
+                                //
+                                //                                            function toggleDateCalculations() {
+                                //                                                if ($('#calculations_type_date').is(':checked')) {
+                                //                                                    $('#calculations_months_count').prop('disabled', true);
+                                //                                                    $('#calculations_start_date').prop('disabled', false);
+                                //                                                    $('#calculations_end_date').prop('disabled', false);
+                                //                                                }
+                                //                                            }
+                            </script>
+                            <label for="calculations_months_count" class="control-label">
+                                By # Months
+                            </label>
+                            <input style="width:70%" id="calculations_months_count" type="number"
+                                   class="form-control" value="{{$policy->calculations_after_join_date}}"
+                                   name="calculations_months_count">
+                        </div>
+                        <h3 class="block">Specify the Handling Routine for this Policy</h3>
+
+                        <div class="form-group">
+                            <div class="col-md-6">
+                                <div class="panel panel-success">
+                                    <div class="panel-heading">
+                                        <h3 class="panel-title">Add a Line Manager</h3>
+                                    </div>
+                                    <div class="panel-body">
+                                        <label class="control-label">Authority</label>
+                                        <label for="user_auth"></label><select class="form-control clearfix"
+                                                                               id="user_auth"
+                                                                               name="user_auth">
+                                            <option value="review" selected>Review</option>
+                                            <option value="approve">Approve</option>
+                                        </select>
+                                        <a href="#add_handling_routine" onclick="AddHandlingRoutine();"
+                                           style="margin-top:10px;"
+                                           class="btn btn-success" id="add_handling_routine">Add</a>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="col-md-6">
+                                <div class="panel panel-success">
+                                    <div class="panel-heading">
+                                        <h3 class="panel-title">Manage Order</h3>
+                                    </div>
+                                    <div class="panel-body">
+                                        <ul class="list-group" id="handling_routines">
+                                            <li class="list-group-item">
+                                                <label class="label label-info">
+                                                    HR Administrator
+                                                </label>
+                                                <label class="label label-info">
+                                                    Review
+                                                </label>
+                                            </li>
+                                            <?php $i = 0;?>
+                                            @foreach(str_getcsv($policy->line_managers,',') as $line)
+                                                @if($line != '')
+                                                    <li class="list-group-item" id="handling_routine_{{$i}}">
+                                                        <span class="label label-info">Line Manager#: {{ ($i + 1) }} </span>
+                                                        <span class="label label-primary"> {{$line}}</span>
+                                                        <button role="button" type="button"
+                                                                class="btn pull-right btn-xs btn-danger"
+                                                                onclick="removeHandlingRoutine({{$i}})"><i
+                                                                    class="fa fa-minus"></i> Remove
+                                                        </button>
+                                                        <input type="hidden"
+                                                               name="handling_routine[{{$i}}][user_auth]"
+                                                               value="{{$line}}">
+                                                    </li>
+                                                    <?php $i++;?>
+                                                @endif
+                                            @endforeach
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="form-actions">
+                            <div class="row">
+                                <div class="center-block col-md-9">
+                                    <button type="reset" class=" btn btn-primary">
+                                        Reset <i class="m-icon-swapright m-icon-white"></i>
+                                    </button>
+                                    <button type="submit" class=" btn btn-success">
+                                        Save <i class="m-icon-swapright m-icon-white"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+@endsection

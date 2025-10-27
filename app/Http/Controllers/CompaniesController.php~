@@ -1,0 +1,446 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Company;
+use App\CompanyProfile;
+use App\Transaction;
+use App\User;
+use App\Util;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use App\Http\Requests;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class CompaniesController extends Controller
+{
+    public function getList()
+    {
+        return view('super.companies.list')->with('companies', Company::getAll());
+    }
+
+    public function getAddCompany()
+    {
+        return view('super.companies.create');
+    }
+
+    public function postCreate(Request $request)
+    {
+        $this->validate($request, [
+            "company.name" => "required",
+            "company.location" => "required",
+            "company.industry" => "required",
+            "company.hr_capacity" => "required|numeric|min:1",
+
+            "contact.name" => 'required',
+            "contact.mobile" => 'required',
+            "contact.email" => 'required|email|unique:users,company_email',
+
+            "transaction.capacity" => 'required|numeric|min:5',
+            "transaction.fees" => 'required|numeric',
+            "transaction.currency" => 'required',
+            "transaction.details" => '',
+            "transaction.status" => 'required|in:pending,closed',
+        ]);
+        \DB::beginTransaction();
+
+        try {
+            // Step 1 Create the User
+            $user = new User();
+            $user->employee_id = '0001';
+            $user->name = $request->contact['name'];
+            $user->email = $request->contact['email'];
+            $user->company_phone = $request->contact['mobile'];
+            $user->join_date = Carbon::now()->toDateTimeString();
+            // Step 1.1 store the password
+            $password = rand(100000, 999999);
+            $user->password = \Hash::make($password);
+            $user->company_email = $request->contact['email'];
+            $user->role_id = 2; // HR Admin role
+            $user->save();
+
+
+            // Step 2 Create the Company
+            $company = new Company();
+            $company->name = $request->company['name'];
+            $company->location = $request->company['location'];
+            $company->industry = $request->company['industry'];
+            $company->user_id = $user->id;
+            // Check if the registration transaction is closed or not
+            if ($request->transaction['status'] == 'pending')
+                $company->deleted_at = Carbon::now()->toDateTimeString();
+            $company->save();
+
+            // Step 2.1 Assign the user to the company
+            $user->company_id = $company->id;
+            $user->save();
+
+            // Step 2.2 create the company profile
+            $profile = new CompanyProfile();
+            $profile->company_id = $company->id;
+            $profile->user_capacity = $request->transaction['capacity'];
+            $profile->hr_capacity = $request->company['hr_capacity'];
+            $profile->currency = $request->transaction['currency'];
+            $profile->logo_url = 'https://placeholdit.imgix.net/~text?txtsize=33&txt=350%C3%97150&w=200&h=200';
+            $profile->save();
+
+            // Step 3 Create the Transaction
+            Transaction::insertRegistration($company->id,
+                $request->transaction['fees'],
+                $request->transaction['details'],
+                $request->transaction['status'],
+                $profile->currency,
+                $request->transaction['capacity']);
+
+        } catch (\Exception $ex) {
+            \DB::rollBack();
+            return redirect()->back()->withErrors(['There was an Error creating the company, Please try again']);
+        }
+        \DB::commit();
+        //Step 4 Send welcome Email if the transaction status is closed
+        if ($request->transaction['status'] == 'Closed')
+            try {
+                $activation_date = Carbon::now()->toDateTimeString();
+                Util::sendMail('company_welcome',
+                    [
+                        'company' => $company->name,
+                        'hr_capacity' => $profile->hr_capacity,
+                        'users' => $profile->user_capacity,
+                        'total' => $profile->hr_capacity + $profile->user_capacity,
+                        'email' => $user->company_email,
+                        'name' => $user->name,
+                        'subject' => 'Welcome to HRFlo',
+                        'password' => $password,
+                        'activation_date' => $activation_date
+                    ]);
+                $company->activated_at = $activation_date;
+                $company->verified = true;
+                $company->save();
+            } catch (\Exception $ex) {
+                \Session::flash('system_message',
+                    'Successfully created the company, but there was a problem sending the Activation Email, You can resend it via the button in the details view');
+            }
+        \Session::flash('system_message', 'Successfully created the company');
+        return redirect()->action('CompaniesController@getList');
+    }
+
+    public function getDetails($id)
+    {
+        $company = Company::getDetails($id);
+        $transactions = Transaction::getCompanyTransactions($id);
+        $registered = Transaction::checkRegistrationTransactionStatus($id);
+        if (!$company)
+            return redirect()->back()->withErrors(['Invalid Operation']);
+        return view('super.companies.edit')->with('company', $company)->with('transactions', $transactions)->with('registered', $registered);
+    }
+
+    public function postUpdateDetails(Request $request)
+    {
+        $this->validate($request, [
+            'company_id' => 'required',
+            'company.name' => 'required',
+            'company.industry' => 'required',
+            'company.location' => 'required',
+        ]);
+        $company = \DB::table('companies')
+            ->where('id', '=', $request->company_id)
+            ->first(['id']);
+        if (!$company)
+            return redirect()->back()->withErrors(['Invalid Operation']);
+        \DB::table('companies')
+            ->where('id', '=', $request->company_id)
+            ->update([
+                'name' => $request->company['name'],
+                'industry' => $request->company['industry'],
+                'location' => $request->company['location']
+            ]);
+        \Session::flash('system_message', 'Successfully updated ' . $request->company['name']);
+        return redirect()->action('CompaniesController@getList');
+    }
+
+    public function postUpdateEmail(Request $request)
+    {
+        $this->validate($request, [
+            'company.id' => 'required',
+            'company.email' => 'required|email'
+        ]);
+        // Get company userId and userName
+        $company = Company::getDetails($request->company['id']);
+
+        // Update user Information
+        if ($company->user_email == $request->company['email']) {
+            \Session::flash('system_message', 'Nothing Changed');
+//            return redirect(action('CompaniesController@getDetails', ['id' => $request->company['id']],false));
+            return redirect()->back();
+        }
+        $this->validate($request, [
+            'company.email' => 'unique:users,company_email'
+        ]);
+        \DB::update('UPDATE users SET email=? WHERE id=?', [$request->company['email'], $company->user_id]);
+        \Session::flash('system_message', 'Successfully updated ' . $company->name . ' Contact Email');
+//        return redirect(action('CompaniesController@getDetails', ['id' => $request->company['id']],false));
+        return redirect()->back();
+    }
+
+    public function postUpdateHRAdminCapacity(Request $request)
+    {
+        $this->validate($request, [
+            'company.id' => 'required',
+            'company.hr_capacity' => 'required|numeric|min:1'
+        ]);
+        // Get company's HR Capacity
+        $hr_capacity = Company::getHRCapacity($request->company['id']);
+
+
+        // Update user Information
+        if ($hr_capacity == $request->company['hr_capacity']) {
+            \Session::flash('system_message', 'Nothing Changed');
+//            return redirect(action('CompaniesController@getDetails', ['id' => $request->company['id']],false));
+            return redirect()->back();
+        }
+        \DB::update('UPDATE company_profile SET hr_capacity=? WHERE company_id=?', [$request->company['hr_capacity'], $request->company['id']]);
+        \Session::flash('system_message', 'Successfully updated HR Administrator Capacity');
+//        return redirect(action('CompaniesController@getDetails', ['id' => $request->company['id']],false));
+        return redirect()->back();
+    }
+
+    public function postChangeActiveStatus(Request $request)
+    {
+        $this->validate($request, ['company_id' => 'required', 'status' => 'required']);
+        $company = Company::withTrashed()->find($request->company_id);
+        $registered = Transaction::checkRegistrationTransactionStatus($request->company_id);
+        if ($company)
+            if ($request->status == 'true') {
+                $company->delete();
+                \DB::update("UPDATE companies SET deactivated_at=? WHERE id=?", [Carbon::now()->toDateTimeString(), $company->id]);
+            } elseif ($request->status == 'false') {
+                if ($registered)
+                    $company->restore();
+                else
+                    return redirect()->back()->withErrors(["You can't activate a company until the Registration Transaction status is Closed"]);
+            }
+        \Session::flash('system_message', 'Successfully'. ($request->status == 'false'?' activated ':' deactivated ') .'the company ' . $company->name);
+//        return redirect(action('CompaniesController@getList'));
+        return redirect(action('CompaniesController@getList'));
+    }
+
+    public function getAddTransaction($id)
+    {
+        return view('super.companies.transactions.create')->withCompanyId($id);
+    }
+
+    public function postCreateTransaction(Request $request)
+    {
+        $this->validate($request, [
+            'transaction.type' => 'required|in:increase,decrease,charge,other',
+            'transaction.fees' => 'required|numeric',
+            'transaction.currency' => 'required',
+            'transaction.details' => 'required',
+            'transaction.capacity' => 'required_if:type,increase,decrease|numeric|min:1',
+            'transaction.status' => 'required|in:pending,closed'
+        ]);
+        //Validate Company Existence
+        /** @var Company $company */
+        $company = Company::withTrashed()->find($request->company_id);
+        if (!$company)
+            return redirect()->back()->withErrors(['Invalid Operation']);
+
+        $capacity = in_array($request->transaction['type'], ['increase', 'decrease']) ?
+            $request->transaction['capacity'] : null;
+
+        $type = in_array($request->transaction['type'], ['increase', 'decrease']) ?
+            $request->transaction['type'] == 'increase' ? 'Increase User Capacity' : 'Decrease User Capacity'
+            : $request->transaction['type'];
+
+        Transaction::insert(
+            $request->company_id,
+            $request->transaction['fees'],
+            $request->transaction['details'],
+            $request->transaction['status'],
+            $request->transaction['currency'],
+            $type,
+            $capacity
+        );
+        if (!$capacity) {
+            \Session::flash('system_message', 'Successfully created the transaction');
+            return redirect()->action('CompaniesController@getDetails', ['id' => $company->id]);
+        }
+        if ($request->transaction['type'] == 'increase')
+            $capacity = Company::getCapacity($company->id) + $capacity;
+        else
+            $capacity = Company::getCapacity($company->id) - $capacity;
+        $capacity = $capacity < 0 ? 0 : $capacity;
+
+        \DB::update("UPDATE company_profile SET user_capacity=? WHERE company_id=?",
+            [$capacity, $company->id]);
+
+        \Session::flash('system_message', 'Successfully created the transaction');
+        return redirect()->action('CompaniesController@getDetails', ['id' => $company->id]);
+    }
+
+    public
+    function getEditTransaction($id)
+    {
+        $transaction = Transaction::get($id);
+        if ($transaction)
+            return view('super.companies.transactions.edit')->withTransaction($transaction);
+        return redirect()->back()->withErrors(['Invalid Operation']);
+    }
+
+    public
+    function postDeleteTransaction(Request $request)
+    {
+        $this->validate($request, ['transaction_id' => 'required']);
+        $transaction = Transaction::get($request->transaction_id);
+        if ($transaction) {
+            Transaction::softDelete($transaction->id);
+            \Session::flash('system_message', 'Successfully deleted the transaction #' . $transaction->id);
+            return redirect()->action('CompaniesController@getTransactions', ['id' => $transaction->company_id]);
+        }
+        return redirect()->back()->withErrors(['Invalid Operation']);
+    }
+
+    public function postResendActivationEmail(Request $request)
+    {
+        $this->validate($request, ['company.id' => 'required']);
+        $company = Company::getDetails($request->company['id']);
+        if (!$company)
+            return redirect()->back()->withErrors(["Invalid Operation"]);
+        if (!Transaction::checkRegistrationTransactionStatus($request->company['id']))
+            return redirect()->back()->withErrors(["Unable to send activation Email until the Registration Transaction status is Closed"]);
+        try {
+            $user = User::withTrashed()->find($company->user_id);
+            $password = rand(100000, 999999);
+            $user->password = \Hash::make($password);
+            $user->save();
+            $activation_date = Carbon::now()->toDateTimeString();
+            Util::sendMail('company_welcome',
+                [
+                    'company' => $company->name,
+                    'hr_capacity' => $company->hr_capacity,
+                    'users' => $company->capacity,
+                    'total' => $company->hr_capacity + $company->capacity,
+                    'email' => $user->company_email,
+                    'name' => $user->name,
+                    'subject' => 'Welcome to HRFlo',
+                    'password' => $password,
+                    'activation_date' => $activation_date
+                ]);
+            $updateCompany = Company::withTrashed()->find($request->company['id']);
+            $updateCompany->activated_at = $activation_date;
+            $updateCompany->verified = true;
+            $updateCompany->save();
+            \Session::flash('system_message',
+                'Successfully updated the transaction, Activation Email was sent');
+            return redirect()->action('CompaniesController@getDetails', ['id' => $request->company_id]);
+        } catch (\Exception $ex) {
+            throw $ex;
+            return redirect()->back()->withErrors(['There was a problem sending the Activation Email']);
+        }
+    }
+
+    public
+    function postUpdateTransaction(Request $request)
+    {
+        $this->validate($request, [
+            'transaction.type' => 'required|in:increase,decrease,charge,other,Registration Transaction',
+            'transaction.fees' => 'required|numeric',
+            'transaction.currency' => 'required',
+            'transaction.details' => 'required',
+            'transaction.capacity' => 'required_if:type,increase,decrease|numeric|min:1',
+            'transaction.status' => 'required|in:pending,closed'
+        ]);
+        $transaction = Transaction::get($request->transaction_id);
+        if (!$transaction)
+            return redirect()->back()->withErrors(['Invalid Operation']);
+        $oldCapacity = $transaction->capacity;
+        $oldType = $transaction->type;
+        $capacity = in_array($request->transaction['type'], ['increase', 'decrease', 'Registration Transaction']) ?
+            $request->transaction['capacity'] : null;
+        $type = in_array($request->transaction['type'], ['increase', 'decrease']) ?
+            $request->transaction['type'] == 'increase' ? 'Increase User Capacity' : 'Decrease User Capacity'
+            : ucfirst($request->transaction['type']);
+        if ($transaction->type == 'Registration Transaction') {
+            Transaction::updateRegistration(
+                $request->transaction_id,
+                $request->transaction['fees'],
+                $request->transaction['details'],
+                $request->transaction['status'],
+                $request->transaction['currency'],
+                $capacity
+            );
+        } else {
+            Transaction::update(
+                $request->transaction_id,
+                $request->transaction['fees'],
+                $request->transaction['details'],
+                $request->transaction['status'],
+                $request->transaction['currency'],
+                $type,
+                $capacity
+            );
+        }
+        if (!$oldCapacity && $type != 'Registration Transaction') {
+            \Session::flash('system_message', 'Successfully updated the transaction');
+            return redirect()->action('CompaniesController@getDetails', ['id' => $request->company_id]);
+        }
+        if ($oldCapacity != $capacity) {
+            $companyCapacity = Company::getCapacity($request->company_id);
+            if ($request->transaction['type'] == 'increase' && $oldType == 'Increase User Capacity')
+                $capacity = $companyCapacity - $oldCapacity + $capacity;
+            else if ($request->transaction['type'] == 'decrease' && $oldType == 'Decrease User Capacity')
+                $capacity = $companyCapacity + $oldCapacity - $capacity;
+            else if ($request->transaction['type'] == 'increase' && $oldType == 'Decrease User Capacity')
+                $capacity = $companyCapacity + $oldCapacity + $capacity;
+            else if ($request->transaction['type'] == 'decrease' && $oldType == 'Increase User Capacity')
+                $capacity = $companyCapacity - $oldCapacity - $capacity;
+        }
+        $capacity = $capacity < 0 ? 0 : $capacity;
+
+        \DB::update("UPDATE company_profile SET user_capacity=? WHERE company_id=?",
+            [$capacity, $request->company_id]);
+
+        if ($type == 'Registration Transaction' && $transaction->status == 'pending' && $request->transaction['status'] == 'closed') {
+            // Get user Information
+            $company = Company::getDetails($request->company_id);
+            if ($company->activated_at == 'Never') {
+                $user = User::find($company->user_id);
+                $password = rand(100000, 999999);
+                $user->password = \Hash::make($password);
+                $user->save();
+                $updateCompany = Company::withTrashed()->find($request->company_id);
+                $updateCompany->deleted_at = null;
+                $updateCompany->save();
+                try {
+                    $activation_date = Carbon::now()->toDateTimeString();
+                    Util::sendMail('company_welcome',
+                        [
+                            'company' => $company->name,
+                            'hr_capacity' => $company->hr_capacity,
+                            'users' => $company->capacity,
+                            'total' => $company->hr_capacity + $company->capacity,
+                            'email' => $user->company_email,
+                            'name' => $user->name,
+                            'subject' => 'Welcome to HRFlo',
+                            'password' => $password,
+                            'activation_date' => $activation_date
+                        ]);
+                    $updateCompany->activated_at = $activation_date;
+                    $updateCompany->verified = true;
+                    $updateCompany->save();
+                    \Session::flash('system_message',
+                        'Successfully updated the transaction, Activation Email was sent');
+                    return redirect()->action('CompaniesController@getDetails', ['id' => $request->company_id]);
+                } catch (\Exception $ex) {
+                    \Session::flash('system_message',
+                        'Successfully updated the transaction, but there was a problem sending the Activation Email, You can resend it via the button in the company details view');
+                    return redirect()->action('CompaniesController@getDetails', ['id' => $request->company_id]);
+                }
+            }
+        }
+        \Session::flash('system_message', 'Successfully updated the transaction');
+        return redirect()->action('CompaniesController@getDetails', ['id' => $request->company_id]);
+    }
+}
+

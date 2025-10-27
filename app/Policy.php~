@@ -1,0 +1,210 @@
+<?php
+
+namespace App;
+
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Query\Builder;
+use stdClass;
+
+class Policy extends Model
+{
+    use SoftDeletes;
+    //
+    protected $table = 'policies';
+    protected $fillable = ['name'];
+
+    public static function Activate($policyId, $companyId)
+    {
+        try {
+            \DB::beginTransaction();
+            \DB::table('policies')
+                ->where('id', '=', $policyId)
+                ->where('company_id', '=', $companyId)
+                ->update(['deleted_at' => null]);
+
+            \DB::commit();
+        } catch (\Exception $e) {
+            \DB::rollBack();
+            return false;
+        }
+        return true;
+    }
+
+    public static function Deactivate($policyId, $companyId)
+    {
+        try {
+            \DB::beginTransaction();
+            \DB::table('policies')
+                ->where('id', '=', $policyId)
+                ->where('company_id', '=', $companyId)
+                ->update(['deleted_at' => Carbon::now()->toDateTimeString()]);
+
+            \DB::commit();
+        } catch (\Exception $e) {
+            \DB::rollBack();
+            return false;
+        }
+        return true;
+    }
+
+    public function religions()
+    {
+        return $this->belongsToMany('App\Religion', 'policies_religions', 'policy_id');
+    }
+
+    public static function determineSpecifics($userId, $policyId)
+    {
+        $user = \DB::table('users')
+            ->select([
+                'id',
+                'group_id',
+                'department_id'
+            ])
+            ->where('id', '=', $userId)
+            ->first();
+        $availableSpecifics = \DB::table('policy_specifics as ps')
+            ->select([
+                'ps.id',
+                'ps.target_type',
+                'ps.target_id'
+            ])
+            ->where('ps.policy_id', '=', $policyId)
+            ->get();
+        $specificsId = null;
+        /** @var \stdClass $specifics */
+        foreach ($availableSpecifics as $specifics) {
+            switch ($specifics->target_type) {
+                case "department":
+                    if ($specifics->target_id == $user->department_id)
+                        $specificsId = $specifics->id;
+                    break;
+                case "group":
+                    if ($specifics->target_id == $user->group_id)
+                        $specificsId = $specifics->id;
+                    break;
+                case "user":
+                    if ($specifics->target_id == $user->id)
+                        $specificsId = $specifics->id;
+                    break;
+            }
+        }
+        return \DB::table('policy_specifics as ps')
+            ->where('ps.id', '=', $specificsId)
+            ->where('p.deleted_at','=',null)
+            ->join('policies as p', 'p.id', '=', 'ps.policy_id')
+            ->first([
+                'p.name',
+                'p.information',
+                'p.requires_attachment',
+                'p.type',
+                'ps.policy_id',
+                'ps.leave_id',
+                'ps.deductible',
+                'ps.id',
+                'ps.line_managers'
+
+            ]);
+    }
+
+    public static function getPolicySpecificsFor($type, $Id)
+
+    {
+        /** @var Builder $query */
+        $query = \DB::table('policy_specifics as ps')
+            ->select([
+                'p.id as policy_id',
+                'p.name',
+                'p.type',
+                'p.requires_attachment',
+                'p.information',
+                'p.policy_information',
+                'ps.id as specifics_id',
+                'ps.sla',
+                'ps.days',
+                'ps.applicants_type as applicants',
+                'ps.days_type',
+                'ps.deductible',
+                'ps.available_after',
+                'ps.line_managers',
+                'ps.leave_id',
+            ]);
+        if ($type == 'policy') {
+            $query = $query
+                ->where('ps.policy_id', $Id);
+        } else {
+            $query = $query
+                ->where('ps.target_id', '=', $Id);
+        }
+        $query = $query->where('ps.target_type', '=', $type)
+            ->where('p.deleted_at','=',null)
+            ->join('policies as p', 'ps.policy_id', '=', 'p.id');
+        $result = null;
+        if ($type == 'policy')
+            $result = $query->first();
+        else
+            $result = $query->get();
+        if ($type != 'policy' && !is_array($result))
+            $result = null;
+        return (is_array($result) || $result != null) ? $result : [];
+    }
+
+    public static function getPolicyForEditing($policyId, $companyId)
+    {
+        return \DB::table('policies as p')
+            ->select([
+                'p.id as id',
+                'p.name as name',
+                'p.information as information',
+                'p.policy_information as policy_information',
+                'p.requires_attachment as requires_attachment',
+                'ps.deductible as deductible',
+                'ps.sla as sla',
+                'ps.days as days',
+                'ps.days_type as days_type',
+                'ps.applicants_type as applicants',
+                'ps.available_after as available_after',
+                'ps.line_managers as line_managers',
+            ])
+            ->where('ps.policy_id', '=', $policyId)
+            ->where('ps.target_type', '=', 'policy')
+            ->where('p.company_id', '=', $companyId)
+            ->where('p.id', '=', $policyId)
+            ->whereNull('p.deleted_at')
+            ->join('policy_specifics as ps', 'ps.company_id', '=', 'p.company_id')
+            ->first();
+    }
+
+    public static function getPolicyDepartmentsIds($policyId)
+    {
+        return \DB::table('policy_specifics as p')
+            ->where('policy_id', '=', $policyId)
+            ->where('target_type', '=', 'department')
+            ->lists('p.target_id');
+    }
+
+    public static function getPolicyGroupsIds($policyId)
+    {
+        return \DB::table('policy_specifics as p')
+            ->where('policy_id', '=', $policyId)
+            ->where('target_type', '=', 'group')
+            ->lists('p.target_id');
+    }
+
+    public static function getPolicyReligionsIds($policyId)
+    {
+        return \DB::table('policies_religions as pr')
+            ->where('policy_id', '=', $policyId)
+            ->lists('pr.religion_id');
+    }
+
+    public static function getPolicyReligionsNames($policyId)
+    {
+        return \DB::table('policies_religions as pr')
+            ->where('policy_id', '=', $policyId)
+            ->join('religions as r', 'r.id', '=', 'pr.religion_id')
+            ->lists('r.name');
+    }
+}
+

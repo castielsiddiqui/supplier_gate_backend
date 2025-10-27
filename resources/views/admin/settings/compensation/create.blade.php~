@@ -1,0 +1,103 @@
+@extends('layout')
+
+@section('extra_css')
+    <link href="{{ URL::asset('assets/global/css/components.css') }}" id="style_components" rel="stylesheet"
+          type="text/css"/>
+    <link href="{{ URL::asset('assets/global/css/plugins.css') }}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/admin/layout/css/layout.css') }}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/admin/layout/css/custom.css') }}" rel="stylesheet" type="text/css"/>
+    <link href="{{ URL::asset('assets/global/plugins/select2/select2.css') }}" rel="stylesheet" type="text/css"/>
+
+    <link rel="stylesheet" type="text/css"
+          href="{{ URL::asset('assets/global/plugins/select2/select2-bootstrap.css') }}">
+@endsection
+
+@section('extra_js')
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/jquery-validation/js/jquery.validate.min.js') }}"></script>
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/jquery-validation/js/additional-methods.min.js') }}"></script>
+    <script type="text/javascript"
+            src="{{ URL::asset('assets/global/plugins/bootstrap-wizard/jquery.bootstrap.wizard.min.js') }}"></script>
+    <script type="text/javascript" src="{{ URL::asset('assets/global/plugins/select2/select2.min.js') }}"></script>
+    <!-- END PAGE LEVEL PLUGINS -->
+    <!-- BEGIN PAGE LEVEL SCRIPTS -->
+    <script src="{{ URL::asset('assets/global/scripts/metronic.js') }}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/layout/scripts/layout.js') }}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/layout/scripts/quick-sidebar.js') }}" type="text/javascript"></script>
+    <script src="{{ URL::asset('assets/admin/pages/scripts/form-wizard-request.js') }}" type="text/javascript"></script>
+    <script type="text/javascript">
+        $('.select2-select-box').select2();
+        function removeHandlingRoutine(id) {
+            $("#handling_routine_" + id).remove();
+        }
+        function AddHandlingRoutine() {
+            var id = parseInt($('#user_sel').val());
+            var _index = $("#handling_routines > li").length;
+            var list_items = $("#handling_routines li");
+            var can_continue = true;
+            list_items.each(function (idx, li) {
+                if (id == $("input[name='handling_routine[" + idx + "][user_id]']").val()) can_continue = false;
+            });
+            if (!can_continue) {
+                alert("This user is already added to the list");
+                return;
+            }
+            $("#handling_routines").append(
+                    '<li class="list-group-item" id="handling_routine_' + _index + '">' +
+                    '<span class="label label-info">Line Manager#:' + _index + '</span>' +
+                    '<span class="label label-primary">' + $("#user_auth option:selected").text() + '</span>' +
+                    '<button role="button" type="button" class="btn pull-right btn-xs btn-danger" onclick="removeHandlingRoutine(' + _index + ')"><i class="fa fa-minus"></i> Remove</button> ' +
+                    '<input type="hidden" name="handling_routine[' + _index + '][user_auth]" value="' + $('#user_auth').val() + '">' +
+                    '</li>'
+            );
+
+        }
+    </script>
+@endsection
+
+@section('decent_scripts')
+    $("#handling_routines").sortable();
+@endsection
+
+@section('content')
+    <div class="portlet light">
+        <div class="portlet-title">
+            <div class="caption">
+                <i class="fa fa-plus"></i> Add a new Compensation
+            </div>
+        </div>
+        <div class="portlet-body">
+            <div class="form">
+                <form action="{{ URL::action('CompensationController@postAddCompensation') }}" class="form-horizontal"
+                      id="submit_form" method="POST">
+                    {!! csrf_field() !!}
+                    <div class="form-body">
+                        <h3 class="block">Fill in the new Compensation Details</h3>
+
+                        <div class="form-group">
+                            <label>Name</label>
+                            <input type="text" class="form-control" name="name">
+                        </div>
+                        <div class="form-group">
+                            <label>Details</label>
+                            <textarea class="form-control" name="details"></textarea>
+                        </div>
+                        <div class="form-actions">
+                            <div class="row">
+                                <div class="center-block col-md-9">
+                                    <button type="reset" class=" btn btn-primary">
+                                        Reset <i class="m-icon-swapright m-icon-white"></i>
+                                    </button>
+                                    <button type="submit" class=" btn btn-success">
+                                        Save <i class="m-icon-swapright m-icon-white"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+@endsection

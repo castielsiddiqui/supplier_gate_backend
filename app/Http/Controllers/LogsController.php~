@@ -1,0 +1,56 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Company;
+use App\IncomingRequest;
+use Illuminate\Http\Request;
+
+use App\Http\Requests;
+use App\Http\Controllers\Controller;
+
+class LogsController extends Controller
+{
+    public function getRequests(Request $request)
+    {
+        $logs = IncomingRequest::getRequestsLog($request->userId, $request->from, $request->to)
+            ->sortBy('date');
+        $pagesCount = 1;
+        $page = 1;
+        if ($request->perPage)
+            $pagesCount = intval(ceil($logs->count() / intval($request->perPage)));
+        if ($request->page)
+            $page = $request->page;
+        $logs = $logs->forPage($request->page, $request->perPage);
+        return view('admin.log.list')
+            ->with('users', Company::getUsers(\Auth::user()->company_id))
+            ->with('logs', $logs)
+            ->with('page', $page)
+            ->with('pagesCount', $pagesCount);
+    }
+    public function getRequestDetails($id){
+        $output = new \stdClass();
+        $request = \App\Request::find($id);
+        //Check that there is a request with the requested Id
+        if (!$request)
+            return redirect()->back()->withErrors(['Invalid Operation']);
+        //Check that the Company owns the request
+        if ($request->company_id != Auth::user()->company_id)
+            return redirect()->back()->withErrors(['Invalid Operation']);
+
+        //Check that the user has access to this request
+        $output->request = \App\Request::getRequestDetails($request->id);
+        $output->statusHistory = IncomingRequest::getStatusHistory($id, Auth::user()->id, \Auth::user()->company_id, \Auth::user()->getRole());
+        $userHasAccess = false;
+        if ($request->user_id == Auth::user()->id)
+            $userHasAccess = true;
+        $userRole = \Auth::user()->getRole();
+        foreach ($output->statusHistory as $status) {
+            if (!$userHasAccess)
+                $userHasAccess = ($status->user_id == \Auth::user()->id)
+                    || ($status->user_id == null && $userRole == 'HRAdmin');
+        }
+        return view('admin.log.request')->withDetails($output);
+    }
+}
+

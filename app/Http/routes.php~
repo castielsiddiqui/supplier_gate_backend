@@ -1,0 +1,124 @@
+<?php
+
+/*
+|--------------------------------------------------------------------------
+| Application Routes
+|--------------------------------------------------------------------------
+|
+| Here is where you can register all of the routes for an application.
+| It's a breeze. Simply tell Laravel the URIs it should respond to
+| and give it the controller to call when that URI is requested.
+|
+*/
+
+Route::get('login', 'Auth\AuthController@getLogin');
+Route::post('login', 'Auth\AuthController@postLogin');
+Route::get('logout', 'Auth\AuthController@getLogout');
+Route::post('strict_register', 'Auth\AuthController@postRegister');
+
+Route::get('mail/welcome/{emailAddress}', function ($emailAddress) {
+    $validator = Validator::make(['email' => $emailAddress], ['email' => 'required|email']);
+    if ($validator->fails())
+        return '<h1 style="color:red;">Incorrect Data</h1>';
+    $user = new \stdClass();
+    $user->name = $emailAddress;
+    Mail::send('mail.welcome',['user'=>$user],function($m) use($emailAddress){
+        $m->from('development@ngageu.com','HRFlo Application');
+        $m->to($emailAddress,'HRFlo User')->subject('Welcome to HRFlo');
+    });
+    return '<h1>Message Sent, Check your inbox </h1>';
+//    Mail::raw("Welcome to HRFlo",function($message) use($emailAddress){
+//        $message->to($emailAddress,'HRFlo Community Member')->subject('Welcome to HRFlo')->from('ialrayan@ngageu.com');
+//    });
+
+});
+//
+//Route::get('dashboard/user/profile', ['middleware' => 'auth', 'uses' => 'UserController@index']);
+//Route::get('dashboard/my/requests', ['middleware' => 'auth', 'uses' => 'UserController@MyRequests']);
+//Route::get('dashboard/my/add-request/{id}', ['middleware' => 'auth', 'uses' => 'UserController@AddRequest']);
+//Route::post('dashboard/my/add-request', ['middleware' => 'auth', 'uses' => 'UserController@SaveRequest']);
+//Route::get('dashboard/my/incoming-{type}', ['middleware' => 'auth', 'uses' => 'UserController@IncomingRequests']);
+//Route::post('dashboard/my/incoming-act', ['middleware' => 'auth', 'uses' => 'UserController@ActOnRequest']);
+//Route::post('dashboard/my/cancel-act', ['middleware' => 'auth', 'uses' => 'UserController@CancelRequest']);
+Route::get('dashboard', function () {
+    return view('welcome');
+});
+Route::get('/', 'Auth\AuthController@getLogin');
+//Controllers
+Route::controller('dashboard/database/departments', 'DepartmentsController');
+Route::controller('dashboard/database/groups', 'GroupsController');
+Route::controller('dashboard/database/users', 'UsersController');
+Route::controller('dashboard/database/exchange', 'ExchangeController');
+//Departments
+//Route::get('dashboard/database/departments', ['middleware' => 'auth', 'uses' => 'DatabaseController@departmentsIndex']);
+//Route::post('dashboard/database/departments/new', ['middleware' => 'auth', 'uses' => 'DatabaseController@departmentsStore']);
+Route::post('dashboard/database/departments/add-to', ['middleware' => 'auth', 'uses' => 'DatabaseController@AddUserToDepartment']);
+Route::post('dashboard/database/departments/remove-from', ['middleware' => 'auth', 'uses' => 'DatabaseController@RemoveUserFromDepartment']);
+Route::post('dashboard/database/departments/rename', ['middleware' => 'auth', 'uses' => 'DatabaseController@RenameDepartment']);
+Route::post('dashboard/database/departments/get-policies', ['middleware' => 'auth', 'uses' => 'DatabaseController@DepartmentPoliciesAjax']);
+Route::post('dashboard/database/departments/update-policies', ['middleware' => 'auth', 'uses' => 'DatabaseController@UpdateDepartmentPolicies']);
+Route::post('dashboard/database/departments/update-managers', ['middleware' => 'auth', 'uses' => 'DatabaseController@UpdateDepartmentHandlingDetails']);
+Route::post('dashboard/database/departments/ajax-get-managers', ['middleware' => 'auth', 'uses' => 'DatabaseController@DepartmentHandlingRoutineAjax']);
+
+//Groups
+Route::get('dashboard/database/groups', ['middleware' => 'auth', 'uses' => 'DatabaseController@groupsIndex']);
+Route::post('dashboard/database/groups/new', ['middleware' => 'auth', 'uses' => 'DatabaseController@groupsStore']);
+Route::post('dashboard/database/groups/add-to', ['middleware' => 'auth', 'uses' => 'DatabaseController@AddUserToGroup']);
+Route::post('dashboard/database/groups/remove-from', ['middleware' => 'auth', 'uses' => 'DatabaseController@RemoveUserFromGroup']);
+Route::post('dashboard/database/groups/update-managers', ['middleware' => 'auth', 'uses' => 'DatabaseController@UpdateGroupHandlingDetails']);
+Route::post('dashboard/database/groups/ajax-get-managers', ['middleware' => 'auth', 'uses' => 'DatabaseController@GroupHandlingRoutineAjax']);
+Route::post('dashboard/database/groups/rename', ['middleware' => 'auth', 'uses' => 'DatabaseController@RenameGroup']);
+Route::post('dashboard/database/groups/get-policies', ['middleware' => 'auth', 'uses' => 'DatabaseController@GroupPoliciesAjax']);
+Route::post('dashboard/database/groups/update-policies', ['middleware' => 'auth', 'uses' => 'DatabaseController@UpdateGroupPolicies']);
+
+
+//Users
+Route::post('dashboard/database/users/export-users', ['middleware' => 'auth', 'uses' => 'DatabaseController@postExportUsers']);
+Route::post('dashboard/database/users/import-users', ['middleware' => 'auth', 'uses' => 'DatabaseController@postImportUsers']);
+Route::post('dashboard/database/users/export-leave-balances', ['middleware' => 'auth', 'uses' => 'DatabaseController@postExportLeaveBalances']);
+Route::post('dashboard/database/users/import-leave-balances', ['middleware' => 'auth', 'uses' => 'DatabaseController@postImportLeaveBalances']);
+Route::get('dashboard/database/users', ['middleware' => 'auth', 'uses' => 'DatabaseController@usersIndex']);
+Route::post('dashboard/database/users/new', ['middleware' => 'auth', 'uses' => 'DatabaseController@usersStore']);
+Route::post('dashboard/database/users/edit', ['middleware' => 'auth', 'uses' => 'DatabaseController@usersEdit']);
+Route::post('dashboard/database/users/family-new', ['middleware' => 'auth', 'uses' => 'DatabaseController@AddFamilyToUser']);
+Route::post('dashboard/database/users/family-edit', ['middleware' => 'auth', 'uses' => 'DatabaseController@EditFamily']);
+Route::post('dashboard/database/users/family-del', ['middleware' => 'auth', 'uses' => 'DatabaseController@RemoveFamilyFromUser']);
+Route::post('dashboard/database/users/update-line', ['middleware' => 'auth', 'uses' => 'DatabaseController@UpdateUserHandlingDetails']);
+
+//Policies
+
+Route::controller('policies', 'PolicyController');
+Route::get('dashboard/settings/{type}-policies', ['middleware' => 'auth', 'uses' => 'SettingsController@PoliciesIndex']);
+Route::get('dashboard/settings/policies/create/{type}', ['middleware' => 'auth', 'uses' => 'SettingsController@PoliciesCreate']);
+Route::post('dashboard/settings/policies/new', ['middleware' => 'auth', 'uses' => 'SettingsController@PoliciesNew']);
+//Route::post('dashboard/settings/policies/get-request-type-specific-json',['middleware'=>'auth','uses'=>'SettingsController@RequestTypeSpecificsJson']);
+Route::post('dashboard/settings/policies/get-policy-ajax', ['middleware' => 'auth', 'uses' => 'SettingsController@PolicyAjax']);
+Route::post('dashboard/settings/policies/get-policy-specifics-ajax', ['middleware' => 'auth', 'uses' => 'SettingsController@PolicySpecificsAjax']);
+Route::post('dashboard/settings/policies/get-handling-routine-ajax', ['middleware' => 'auth', 'uses' => 'SettingsController@HandlingRoutineAjax']);
+Route::get('dashboard/settings/policies/{type}/{id}', ['middleware' => 'auth', 'uses' => 'SettingsController@getUpdatePolicy']);
+Route::post('dashboard/settings/policies/update', ['middleware' => 'auth', 'uses' => 'SettingsController@postUpdatePolicy']);
+
+
+//Compensation and Benefits
+Route::get('dashboard/my/compensations', ['middleware' => 'auth', 'uses' => 'UserController@Compensations']);
+Route::post('dashboard/settings/allowances/new', ['middleware' => 'auth', 'uses' => 'SettingsController@AllowanceNew']);
+Route::post('dashboard/settings/allowances/edit', ['middleware' => 'auth', 'uses' => 'SettingsController@AllowanceEdit']);
+
+Route::controller('dashboard/user-settings/compensation', 'CompensationController');
+Route::controller('dashboard/user-settings/religion', 'ReligionController');
+Route::controller('dashboard/user-settings/location', 'LocationController');
+//End User Announcements
+Route::get('dashboard/announcements', ['middleware' => 'auth', 'uses' => 'UserController@Announcements']);
+
+
+//Admin Announcements Control
+Route::get('dashboard/user-settings/announcements', ['middleware' => 'auth', 'uses' => 'SettingsController@AnnouncementsIndex']);
+Route::post('dashboard/announcements/new', ['middleware' => 'auth', 'uses' => 'SettingsController@AnnouncementNew']);
+Route::post('dashboard/announcements/edit', ['middleware' => 'auth', 'uses' => 'SettingsController@AnnouncementEdit']);
+
+//remote controller route
+//Route::get('remote/mob/', 'RemoteController@mob');
+Route::post('remote/mob', 'RemoteController@mob');
+//Route::get('remote/mob/{requestedAPI}', 'RemoteController@mob');
+Route::post('remote/mob/{requestedAPI}', 'RemoteController@mob');
+
